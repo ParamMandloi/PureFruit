@@ -23,6 +23,7 @@ JUICES = {
     "Watermelon": "fruit/watermelon.webp",
     "Trial Juice": "fruit/purefruit-bottle.webp",
 }
+WEEKDAY_MENU = ("Mosambi", "ABC", "Pineapple", "Orange", "ABC")
 SLOTS = {"morning": "8–9 AM", "afternoon": "4–5 PM"}
 STATUSES = ("new", "preparing", "delivered", "cancelled")
 MAX_DAILY_ORDERS = 1000
@@ -311,6 +312,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         phone = re.sub(r"\D", "", request.form.get("customer_mobile", ""))
         if len(phone) == 12 and phone.startswith("91"):
             phone = phone[2:]
+        elif len(phone) == 11 and phone.startswith("0"):
+            phone = phone[1:]
         if (not re.fullmatch(r"[1-9][0-9]?", raw_qty) or
                 not 1 <= int(raw_qty) <= 10 or not 3 <= len(location) <= 80 or
                 not 2 <= len(name) <= 70 or not re.fullmatch(r"[6-9][0-9]{9}", phone)):
@@ -575,9 +578,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         except ValueError:
             editor_day = selected
         menus = menus_for_dates([date.fromisoformat(editor_day)])
+        editor_weekday = date.fromisoformat(editor_day).weekday()
         menu = menus.get(editor_day) or {
             "service_date": editor_day,
-            "juice": "Trial Juice" if date.fromisoformat(editor_day).weekday() == 5 else "Pineapple",
+            "juice": "Trial Juice" if editor_weekday == 5 else WEEKDAY_MENU[editor_weekday] if editor_weekday < 5 else "Mosambi",
             "trial_flavour": "", "unit_price": 99, "is_open": 0
         }
         return render_template(
