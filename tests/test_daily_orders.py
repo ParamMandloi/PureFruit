@@ -517,6 +517,22 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"Saturday trials are not part of", website.data)
         self.assertNotIn(b"<small>FRIDAY</small><strong>Watermelon</strong>", website.data)
 
+    def test_subscription_phone_paste_with_country_code(self):
+        website = self.client.get("/website")
+        self.assertIn(b'maxlength="32"', website.data)
+        js = self.client.get("/static/app.js")
+        self.assertIn(b"normalizeIndianPhone", js.data)
+        self.assertIn(b"phoneField.addEventListener('paste'", js.data)
+        details = {
+            "name": "Ananya Sharma", "phone": "+91 98765 43210",
+            "tower": "Tower A", "flat": "1204",
+            "plan_days": 5, "delivery_slot": "morning",
+            "start_date": self.service_date
+        }
+        self.assertEqual(app_module.validate_customer_order(details)["phone"], "9876543210")
+        details["phone"] = "09876543210"
+        self.assertEqual(app_module.validate_customer_order(details)["phone"], "9876543210")
+
     def test_slot_cutoffs_are_exact_in_india_time(self):
         tz = ZoneInfo("Asia/Kolkata")
         day = date(2026, 11, 23)
@@ -621,7 +637,7 @@ class DailyOrdersTest(unittest.TestCase):
         website = self.client.get("/website")
         self.assertEqual(website.status_code, 200)
         self.assertIn(b'pf-hero-headline', website.data)
-        self.assertIn(b'pf-caps', website.data)
+        self.assertIn(b'Fresh juice.', website.data)
         self.assertIn(b"Order Daily Juice", website.data)
         self.assertEqual(self.client.get("/subscriptions").status_code, 200)
         self.staff_login()
