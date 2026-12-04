@@ -429,6 +429,10 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b'class="checkout-dock"', page.data)
         self.assertIn(b'id="submit" type="submit">Place Order', page.data)
         self.assertIn(b"Number of portions", page.data)
+        self.assertNotIn(b"trial-banner", page.data)
+        self.assertIn(b'maxlength="32"', page.data)
+        self.assertIn(b"normalizeIndianPhone", page.data)
+        self.assertIn(b"clipboardData", page.data)
 
     def test_payment_made_reports_only_and_does_not_hold_delivery(self):
         self.open_menu()
@@ -490,6 +494,28 @@ class DailyOrdersTest(unittest.TestCase):
         fields["customer_mobile"] = "123"
         response = self.client.post("/order", data=fields)
         self.assertEqual(response.status_code, 400)
+
+    def test_pasted_indian_mobile_number_keeps_last_digit(self):
+        self.open_menu()
+        fields = self.form_fields()
+        fields["customer_mobile"] = "+91 98765 43210"
+        placed = self.client.post("/order", data=fields, follow_redirects=False)
+        self.assertEqual(placed.status_code, 303)
+        with app_module.get_db() as con:
+            order = con.execute("SELECT phone FROM daily_orders ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(order["phone"], "9876543210")
+
+    def test_subscription_menu_matches_weekdays(self):
+        self.assertEqual(app_module.FRUITS,
+                         {0: "Mosambi", 1: "ABC", 2: "Pineapple", 3: "Orange", 4: "ABC"})
+        website = self.client.get("/website")
+        self.assertEqual(website.status_code, 200)
+        for day, juice in (("MONDAY", "Mosambi"), ("TUESDAY", "ABC"),
+                           ("WEDNESDAY", "Pineapple"), ("THURSDAY", "Orange"),
+                           ("FRIDAY", "ABC")):
+            self.assertIn(f"<small>{day}</small><strong>{juice}</strong>".encode(), website.data)
+        self.assertIn(b"Saturday trials are not part of", website.data)
+        self.assertNotIn(b"<small>FRIDAY</small><strong>Watermelon</strong>", website.data)
 
     def test_slot_cutoffs_are_exact_in_india_time(self):
         tz = ZoneInfo("Asia/Kolkata")
@@ -659,6 +685,9 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"chip-delivered", response.data)
         self.assertIn(b"chip-reported", response.data)
         self.assertIn(b'<details class="box menu-box"', response.data)
+        self.assertIn(b"grid-column:2;grid-row:3;border-top:1px solid #eee", response.data)
+        self.assertIn(b"<summary>More</summary>", response.data)
+        self.assertIn(b"min-height:27px", response.data)
         self.assertNotIn(b"Customer-wise summary", response.data)
         page2 = self.client.get("/staff?date="+self.service_date+"&page=2")
         self.assertIn(b"Showing 7 of 27 matching orders", page2.data)
@@ -718,7 +747,10 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"pf-bottle-lineup", landing.data)
         self.assertIn(b"pf-script", website.data)
         self.assertIn(b"pf-hero-headline", website.data)
-        self.assertIn(b"Fresh. Seasonal. Nothing extra.", website.data)
+        self.assertIn(b"Fresh juice.", website.data)
+        self.assertIn(b"Nothing extra.", website.data)
+        self.assertEqual(website.data.count(b'class="pf-hero-headline"'), 1)
+        self.assertNotIn(b'<h1 class="pf-hero-headline"><span class="pf-caps">PURE</span>', website.data)
         self.assertIn(b'class="checkout-dock"', order.data)
         self.assertIn(b"Number of portions", order.data)
         self.assertIn(b"purefruit-five-bottles.webp", order.data)
