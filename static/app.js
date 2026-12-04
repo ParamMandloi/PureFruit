@@ -10,6 +10,21 @@
   const submit=document.getElementById('submit-order');
   const csrf=document.querySelector('meta[name="csrf-token"]').content;
   const startField=form.elements.start_date;
+  const phoneField=form.elements.phone;
+  // Avoid clipping the last digit of phone numbers pasted from WhatsApp (+91, spaces).
+  function normalizeIndianPhone(value){
+    let digits=String(value||'').replace(/\D/g,'');
+    if(digits.length===12 && digits.startsWith('91'))digits=digits.slice(2);
+    else if(digits.length===11 && digits.startsWith('0'))digits=digits.slice(1);
+    return digits;
+  }
+  phoneField.addEventListener('paste',event=>{
+    const value=event.clipboardData?.getData('text');
+    if(value===undefined)return;
+    event.preventDefault();
+    phoneField.value=normalizeIndianPhone(value);
+  });
+  phoneField.addEventListener('blur',()=>{phoneField.value=normalizeIndianPhone(phoneField.value);});
   let minStart=checkoutConfig.min_start;
   function applyCheckoutConfig(config){
     if(currentRef) return; // Existing orders retain the amount on their own UPI QR.
@@ -216,6 +231,7 @@
     if(currentRef){qrBox.hidden=false;qrBox.scrollIntoView({block:'start',behavior:'smooth'});return;}
     // Refresh again at submission time so an open page can't silently keep yesterday's price.
     await refreshCheckoutConfig();
+    phoneField.value=normalizeIndianPhone(phoneField.value);
     if(!form.reportValidity())return;
     const date=startField.value;
     if(!date||date<minStart||!checkoutConfig.start_dates.some(x=>x.value===date)){
