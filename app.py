@@ -452,6 +452,8 @@ def create_order():
     # Normalize optional +91 prefix to a 10-digit Indian phone number.
     if len(phone) == 12 and phone.startswith("91"):
         phone = phone[2:]
+    elif len(phone) == 11 and phone.startswith("0"):
+        phone = phone[1:]
     if len(phone) != 10 or phone[0] not in "6789":
         return jsonify(error="Enter a valid 10-digit Indian mobile number."), 400
 
@@ -503,6 +505,8 @@ def validate_customer_order(data):
         return None
     if len(phone) == 12 and phone.startswith("91"):
         phone = phone[2:]
+    elif len(phone) == 11 and phone.startswith("0"):
+        phone = phone[1:]
     if not (2 <= len(name) <= 70 and len(phone) == 10 and phone[0] in "6789" and
             tower and flat and days in PLANS and slot in SLOTS and
             next_available_day() <= start <= now_ist().date() + timedelta(days=120) and
