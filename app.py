@@ -106,7 +106,7 @@ def checkout_config():
         "start_dates": options,
     }
 SLOTS = {"morning": "Morning (8–9 AM)", "afternoon": "Afternoon (4–5 PM)"}
-FRUITS = {0: "Mosambi", 1: "Pineapple", 2: "ABC", 3: "Orange", 4: "Watermelon"}
+FRUITS = {0: "Mosambi", 1: "ABC", 2: "Pineapple", 3: "Orange", 4: "ABC"}
 STATUSES = ("payment_pending", "confirmed", "completed", "cancelled", "whatsapp_opened")
 
 
