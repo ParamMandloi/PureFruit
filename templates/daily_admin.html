@@ -32,9 +32,9 @@ button.danger{background:#fff0eb;color:#9a271d;border:1px solid #e9bcb3}
 label{display:block;font-size:11px;font-weight:700;color:#575757;margin-bottom:3px}
 input,select{font:inherit;border:1px solid #d5d5d1;border-radius:7px;padding:6px 7px;min-height:33px;max-width:100%;background:#fff}
 .filters input,.filters select{min-height:36px}
-.order-table{width:100%;border-collapse:separate;border-spacing:0 6px;table-layout:fixed}
+.order-table{width:100%;border-collapse:separate;border-spacing:0 3px;table-layout:fixed}
 .order-table th{text-align:left;text-transform:uppercase;letter-spacing:.03em;color:#888;font-size:10px;padding:4px 10px}
-.order-table td{background:#fff;border-top:1px solid #e8e8e5;border-bottom:1px solid #e8e8e5;padding:8px 10px;vertical-align:top}
+.order-table td{background:#fff;border-top:1px solid #e8e8e5;border-bottom:1px solid #e8e8e5;padding:5px 7px;vertical-align:top}
 .order-table td:first-child{border-left:6px solid #d7d7d5;border-radius:8px 0 0 8px}
 .order-table td:last-child{border-right:1px solid #e8e8e5;border-radius:0 8px 8px 0}
 .order-table .state-new td:first-child{border-left-color:#e9a52b}
@@ -45,22 +45,25 @@ input,select{font:inherit;border:1px solid #d5d5d1;border-radius:7px;padding:6px
 .order-table .state-cancelled td:first-child{border-left-color:#b8b8b8}
 .order-table .state-delivered td{background:#f6f8fa}
 .order-table .test-order td{background:#fffaf1}
-.order-table .big-slot{display:block;font-size:23px;line-height:1.12;font-weight:850;white-space:nowrap}
-.order-table .flat-name{display:block;font-size:15px;font-weight:750;margin:5px 0 1px}
-.order-table .big-portions{display:inline-block;font-size:33px;line-height:1;font-weight:850;vertical-align:baseline}
+.order-table .big-slot{display:block;font-size:21px;line-height:1.1;font-weight:850;white-space:nowrap}
+.order-table .flat-name{display:block;font-size:14px;font-weight:750;margin:2px 0 1px}
+.order-table .big-portions{display:inline-block;font-size:28px;line-height:1;font-weight:850;vertical-align:baseline}
 .order-table .portions-label{font-size:10px;letter-spacing:.03em;color:#555;font-weight:700;margin-left:5px}
 .order-table .juice-name{display:block;font-size:14px;font-weight:700;margin:3px 0}
 .order-table td small{display:block;font-size:10px;line-height:1.3}
 .order-table .customer-cell strong{font-size:14px}
-.order-table .action-form{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px}
-.order-table button{padding:6px 9px;min-height:33px}
-.order-table select{min-height:33px}
+.order-table .action-form{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:3px}
+.order-table button{padding:3px 7px;min-height:27px;font-size:11px}
+.order-table select{padding:3px 5px;min-height:27px;font-size:11px}
+.order-table .status-chip{font-size:10px;padding:3px 6px}
+.order-table .status-cell .action-form{flex-wrap:nowrap}
+.order-table .status-cell select{max-width:108px}
 .order-table .type-badge{display:inline-block;font-size:10px;letter-spacing:.04em;font-weight:800;padding:3px 7px;border-radius:5px;margin-top:6px}
 .type-badge.actual{background:#f0f1ef;color:#555}.type-badge.test{background:#fff1d7;color:#97551b}
 details summary{cursor:pointer;color:#444;font-weight:650;min-height:20px}
-.more{border-top:1px dashed #e7e7e3;margin-top:7px;padding-top:6px}
+.more{border-top:1px dashed #e7e7e3;margin-top:4px;padding-top:3px}
 .more[open]{padding-bottom:3px}
-.payment-detail{margin-top:5px}
+.payment-detail{margin-top:3px}
 .verify-check{display:flex;align-items:center;gap:4px;font-size:11px}
 .verify-check input{min-height:0}
 .pagination{display:flex;justify-content:center;align-items:center;gap:12px;margin:12px 0}
@@ -77,22 +80,24 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
 .box{padding:10px}.summary .metric{padding:5px 8px}
 .order-table,.order-table tbody{display:block;min-width:0}
 .order-table thead{display:none}
-.order-table tr{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);border:1px solid #e7e7e4;border-left:6px solid #d7d7d5;border-radius:11px;margin-bottom:8px;overflow:hidden}
+.order-table tr{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);border:1px solid #e7e7e4;border-left:6px solid #d7d7d5;border-radius:9px;margin-bottom:4px;overflow:hidden}
 .order-table .state-new{border-left-color:#e9a52b}.order-table .state-reported{border-left-color:#e6a65b}
 .order-table .state-paid{border-left-color:#43a865}.order-table .state-delivered{border-left-color:#7894b9}
 .order-table .state-preparing{border-left-color:#9a8acb}
-.order-table td{display:block;min-width:0;padding:7px 8px;border:0;background:transparent!important}
+.order-table td{display:block;min-width:0;padding:4px 6px;border:0;background:transparent!important}
 .order-table td:first-child{border:0;border-radius:0;grid-column:1;grid-row:1}
 .order-table td:nth-child(2){grid-column:2;grid-row:1;text-align:right}
 .order-table td:nth-child(3){grid-column:1;grid-row:2}
-.order-table td:nth-child(4){grid-column:2;grid-row:2;text-align:right}
-.order-table td:nth-child(5){grid-column:1/-1;grid-row:3;border-top:1px solid #eee}
+.order-table td:nth-child(4){grid-column:1;grid-row:3;text-align:left;border-top:1px solid #eee}
+.order-table td:nth-child(5){grid-column:2;grid-row:3;border-top:1px solid #eee}
 .order-table td[colspan]{grid-column:1/-1}
-.order-table .big-slot{font-size:23px}.order-table .big-portions{font-size:35px}
+.order-table .big-slot{font-size:20px}.order-table .big-portions{font-size:28px}
 .order-table .flat-name{font-size:14px}
 .order-table .customer-cell strong{font-size:13px}
-.order-table .action-form{justify-content:flex-end}
+.order-table .action-form{justify-content:flex-start}
 .order-table td:last-child .action-form{justify-content:flex-start}
+.order-table .status-cell select{max-width:85px}
+.order-table .status-cell button{padding:3px 5px}
 .filters{gap:5px}.filters label{font-size:10px}.filters input,.filters select{max-width:135px}
 .pagination{gap:7px}
 }
@@ -205,7 +210,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
             <button type="submit" class="secondary">Save</button>
           </form>
           <details class="more">
-            <summary>Actual / Test · Delete</summary>
+            <summary>More</summary>
             <form class="action-form" method="post" action="{{ url_for('daily_update_order_type',order_ref=order.order_ref) }}">
               <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="date" value="{{ order.service_date }}">
               <select name="order_type" aria-label="Order type for {{ order.order_ref }}">
