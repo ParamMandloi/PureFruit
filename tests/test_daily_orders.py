@@ -743,17 +743,42 @@ class DailyOrdersTest(unittest.TestCase):
             with app_module.get_db() as con:
                 self.assertEqual(con.execute("SELECT otp_required FROM daily_orders WHERE order_ref=?",
                                              (exp_ref,)).fetchone()[0],1)
-            # Restoring verified trust for an explicit forget check.
-            with app_module.get_db() as con:
-                con.execute("""INSERT OR REPLACE INTO daily_verified_devices
-                    (device_hash,phone,profile_hash,display_name,display_flat,verified_at,expires_at)
-                    SELECT device_hash,phone,profile_hash,display_name,display_flat,
-                    '2026-12-07T10:00:00+05:30','2099-01-01T00:00:00+05:30'
-                    FROM daily_verified_devices WHERE phone='9876543210'""")
-            forgotten = self.client.post("/daily/forget",data={"csrf_token":csrf})
-            self.assertEqual(forgotten.status_code,303)
             with app_module.get_db() as con:
                 self.assertEqual(con.execute("SELECT COUNT(*) FROM daily_verified_devices").fetchone()[0],0)
+
+    def test_forgetting_saved_details_revokes_a_real_otp_trust(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "test-only",
+            "MSG91_OTP_TEMPLATE_ID": "test-template",
+        }), patch("daily_orders.requests.post") as sms, patch("daily_orders.requests.get") as verify:
+            sms.return_value.status_code = 200
+            sms.return_value.json.return_value = {"type": "success"}
+            verify.return_value.status_code = 200
+            verify.return_value.json.return_value = {"type": "success"}
+            first = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            ref = first.headers["Location"].rsplit("/", 1)[-1]
+            with self.client.session_transaction() as sess:
+                csrf = sess["csrf_token"]
+            self.assertEqual(self.client.post(
+                "/daily/thanks/"+ref+"/verify-otp",
+                data={"csrf_token":csrf, "otp":"123456"}).status_code,303)
+            with app_module.get_db() as con:
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM daily_verified_devices").fetchone()[0],1)
+            self.assertIn(b"Ordering as", self.client.get("/order").data)
+            forgotten = self.client.post("/daily/forget",data={"csrf_token":csrf})
+            self.assertEqual(forgotten.status_code,303)
+            self.assertNotIn(b"Ordering as", self.client.get("/order").data)
+            with app_module.get_db() as con:
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM daily_verified_devices").fetchone()[0],0)
+            again = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            self.assertEqual(again.status_code,303)
+            self.assertEqual(sms.call_count,2)
+            new_ref=again.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                row=con.execute("SELECT otp_required,customer_verification FROM daily_orders WHERE order_ref=?",
+                                (new_ref,)).fetchone()
+            self.assertEqual(tuple(row),(1,"pending"))
 
     def test_staff_prepare_totals_exclude_unverified_disputed_and_delivered(self):
         self.seed_orders(5)
