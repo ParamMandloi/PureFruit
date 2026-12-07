@@ -66,7 +66,7 @@ def _msg91_safe_rejection_hint(message):
     if not isinstance(message, str):
         return ""
     candidate = " ".join(message.split())
-    if not re.fullmatch(r"[A-Za-z ,.!?:'/-]{3,130}", candidate):
+    if not 3 <= len(candidate) <= 300:
         return ""
     allowed = set((
         "a about access account active activate activated activation already "
@@ -80,12 +80,30 @@ def _msg91_safe_rejection_hint(message):
         "rate reached request required restricted retry send sending sent "
         "service sms status subscription the this to token try unable "
         "unavailable unauthorized user valid verification verify wallet "
-        "widget with wrong your"
+        "widget with wrong your "
+        "address add added blocked browser contact content default demo "
+        "delivery for found generated header ip ips kyc live lockdown "
+        "money origin outbound payment pending policy profile registered "
+        "registration require reset response security selected server "
+        "setup source subscribe subscribed subscriber support suspended "
+        "temporary temporarily test testing trial unknown upgrade "
+        "usage used verify whitelist whitelisted whitelistings"
     ).split())
-    words = re.findall(r"[A-Za-z]+", candidate.lower())
-    if words and all(word in allowed for word in words):
-        return candidate[:110]
-    return ""
+    # Only permit vocabulary tokens, never arbitrary identifiers, numbers,
+    # addresses, URLs or token fragments. Keep the word order and replace
+    # every unknown token with a literal redaction.
+    tokens = candidate.split()
+    safe_tokens = []
+    known = 0
+    for token in tokens[:22]:
+        word = token.strip(".,!?;:()[]{}\\\"'/-").lower()
+        if word.isascii() and word.isalpha() and word in allowed:
+            safe_tokens.append(word)
+            known += 1
+        else:
+            if not safe_tokens or safe_tokens[-1] != "[redacted]":
+                safe_tokens.append("[redacted]")
+    return " ".join(safe_tokens)[:150] if known >= 2 else ""
 
 
 def msg91_widget_send(mobile):
@@ -153,9 +171,10 @@ def msg91_widget_send(mobile):
         raw_code = str(payload.get("code") or "").strip()
         if re.fullmatch(r"[0-9]{1,5}", raw_code):
             return None, "Provider rejected SMS request (code " + raw_code + ")"
-        # Only staff sees this hint. The raw provider message is never stored.
-        # For undocumented responses, record just the safe type and message
-        # length to differentiate rejection from response-format problems.
+        # Only staff sees this word-level redacted hint. The raw provider
+        # message is never stored. Every token outside a public allowlist is
+        # replaced with "[redacted]" to avoid leaking private customer data.
+        # If even this yields no useful words, return just type and length.
         hint = _msg91_safe_rejection_hint(payload.get("message"))
         if hint:
             return None, "Provider rejected SMS request: " + hint
@@ -1138,7 +1157,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-07.5-msg91-errors",
+            "diagnostics_version": "2026-12-07.6-msg91-redacted",
             "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
                      else "Legacy SendOTP configured" if sms_otp_enabled()
                      else "Phone-call verification only — OTP not configured"),
