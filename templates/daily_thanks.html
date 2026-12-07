@@ -21,7 +21,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 {% if order.customer_verification == 'verified' %}
 <span class="ok">✓ Customer confirmed</span>
 <h1>Your juice is booked!</h1>
-<div class="success"><strong>Delivery confirmed.</strong><br>Your {{ 'SMS OTP' if order.customer_verified_via == 'sms_otp' else 'phone' }} verification is complete. You may pay now or later.</div>
+<div class="success"><strong>Delivery confirmed.</strong><br>{{ 'Your verified browser was recognised; no new OTP needed.' if order.customer_verified_via == 'trusted_device' else 'Your SMS verification is complete.' if order.customer_verified_via == 'sms_otp' else 'Your phone confirmation is complete.' }} You may pay now or later.</div>
 {% elif order.customer_verification == 'disputed' %}
 <span class="ok">Order under review</span>
 <h1>Please contact PureFruit</h1>
@@ -51,7 +51,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   {% else %}
     <p class="muted">Open this page on the same browser used to place the order, or contact PureFruit for assistance.</p>
   {% endif %}
-  <p class="note">Your order is not dispatched until your number is verified. No WhatsApp confirmation is required.</p>
+  <p class="note">Once you verify, this browser will be remembered for 90 days when you order using the same mobile number, name and flat. No WhatsApp confirmation is required.</p>
 </div>
 {% else %}
 <div class="instructions"><strong>Not yet confirmed for delivery.</strong><br>For existing orders or while SMS verification is being configured, PureFruit staff will call your registered mobile number to confirm your order before dispatch.</div>

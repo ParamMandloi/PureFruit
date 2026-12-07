@@ -89,7 +89,7 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
         </div>
         <p class="hint">After 9 AM: evening or next service day. After 5 PM: next service day only. Maximum 10 portions per order.</p>
         <label class="field" for="building_flat">Building / Flat</label>
-        <input type="text" name="building_flat" id="building_flat" minlength="3" maxlength="80" required placeholder="e.g. Tower B / 1204">
+        <input type="text" name="building_flat" id="building_flat" minlength="3" maxlength="80" required value="{{ customer.building_flat if customer and customer.building_flat is defined else '' }}" placeholder="e.g. Tower B / 1204">
         {% if customer %}
         <label class="field">Your details</label>
         <div class="saved" id="saved-details"><span>Ordering as <strong>{{ customer.name }}</strong> · ••••{{ customer.phone[-4:] }}</span>
@@ -109,7 +109,7 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
             <button class="submit" id="submit" type="submit">Place Order</button>
           </div>
         </div>
-        <p class="note">Confirm your order with a six-digit SMS code sent to your mobile. While SMS OTP setup is pending, staff will verify by phone. Payment remains optional.</p>
+        <p class="note">First order: verify your mobile with a six-digit SMS code. Returning from the same verified browser with the same details: no repeat OTP for 90 days. Until SMS setup is active, staff verifies orders by phone. Payment is optional.</p>
       </form>
       {% if customer %}
       <form action="{{ url_for('forget_daily_customer') }}" method="post">

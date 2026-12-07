@@ -37,6 +37,7 @@ OTP_EXPIRY_MINUTES = 5
 OTP_RESEND_SECONDS = 60
 OTP_MAX_SENDS = 3
 OTP_MAX_ATTEMPTS = 5
+TRUST_DAYS = 90
 
 
 def sms_otp_enabled():
@@ -243,6 +244,20 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             method TEXT NOT NULL DEFAULT ''
         )""")
         con.execute("CREATE INDEX IF NOT EXISTS daily_order_verification_audit_ref ON daily_order_verification_audit(order_ref)")
+        # Deliberately separate from daily_customer_devices, which is populated
+        # even when a customer merely types a phone number. Only successful
+        # provider-side SMS OTP verification may create these trusted records.
+        con.execute("""CREATE TABLE IF NOT EXISTS daily_verified_devices (
+            device_hash TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            profile_hash TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            display_flat TEXT NOT NULL,
+            verified_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (device_hash, phone, profile_hash)
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS daily_verified_devices_expiry ON daily_verified_devices(expires_at)")
         con.execute("CREATE INDEX IF NOT EXISTS daily_orders_date_idx ON daily_orders(service_date)")
         con.execute("CREATE INDEX IF NOT EXISTS daily_orders_customer_idx ON daily_orders(customer_id)")
         con.execute("CREATE INDEX IF NOT EXISTS daily_orders_phone_idx ON daily_orders(phone)")
@@ -250,6 +265,21 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         # Restrict cleanup to the exact four references in the user's screenshot.
         # A row remains untouched if staff has verified payment since then.
         retire_screenshot_test_orders(con, now_ist().isoformat(timespec="seconds"))
+
+    def customer_profile_hash(name, location):
+        # Stable, privacy-conscious comparison of verified identity + address.
+        normalized = " ".join(str(name).split()).casefold() + "\\n" + " ".join(str(location).split()).casefold()
+        return hmac.new(str(app.secret_key).encode("utf-8"),
+                        ("purefruit-profile:" + normalized).encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+
+    def device_trust_active(con, fingerprint, phone, name, location, at):
+        verified = con.execute(
+            """SELECT 1 FROM daily_verified_devices
+               WHERE device_hash=? AND phone=? AND profile_hash=? AND expires_at>?""",
+            (fingerprint, phone, customer_profile_hash(name, location), at)
+        ).fetchone()
+        return verified is not None
 
     def same_order_browser(order_ref):
         """OTP verification is only allowed from the browser that initiated it."""
@@ -372,6 +402,18 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             return None
         hashed = hashlib.sha256(raw.encode("ascii")).hexdigest()
         with get_db() as con:
+            if sms_otp_enabled():
+                # Unverified, pre-existing saved details are never trusted or
+                # prefilled as verified customers. This table is populated only
+                # after a successful SMS OTP challenge.
+                row = con.execute(
+                    """SELECT display_name AS name, phone, display_flat AS building_flat
+                       FROM daily_verified_devices
+                       WHERE device_hash=? AND expires_at>?
+                       ORDER BY verified_at DESC LIMIT 1""",
+                    (hashed, now_ist().isoformat(timespec="seconds"))
+                ).fetchone()
+                return dict(row) if row else None
             row = con.execute(
                 """SELECT c.id, c.name, c.phone
                    FROM daily_customer_devices d JOIN daily_customers c ON c.id=d.customer_id
@@ -520,6 +562,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         (phone, recent_cutoff)).fetchone()[0]
                     if recent_phone >= 3:
                         return render_form("Too many recent requests for this mobile. Please contact PureFruit.", 429)
+                trusted_returning = bool(
+                    sms_otp_enabled()
+                    and device_trust_active(con, fingerprint, phone, name, location, stamp)
+                )
                 recent_orders = con.execute(
                     """SELECT COUNT(*) FROM daily_order_provenance p
                        JOIN daily_orders o ON o.order_ref=p.order_ref
@@ -550,22 +596,31 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "total_price": qty * live["unit_price"], "delivery_slot": opt["slot"],
                     "building_flat": location, "name": name, "phone": phone,
                     "customer_id": customer_id, "updated_at": stamp,
-                    "customer_verification": "pending",
-                    "otp_required": int(sms_otp_enabled()),
+                    "customer_verification": "verified" if trusted_returning else "pending",
+                    "customer_verified_at": stamp if trusted_returning else None,
+                    "customer_verified_via": "trusted_device" if trusted_returning else None,
+                    "otp_required": int(sms_otp_enabled() and not trusted_returning),
                 }
                 con.execute("""INSERT INTO daily_orders (
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
                     total_price, delivery_slot, building_flat, name, phone, customer_id,
-                    updated_at, customer_verification, otp_required
+                    updated_at, customer_verification, customer_verified_at,
+                    customer_verified_via, otp_required
                 ) VALUES (
                     :order_ref, :nonce, :created_at, :service_date, :juice, :portions, :unit_price,
                     :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id,
-                    :updated_at, :customer_verification, :otp_required
+                    :updated_at, :customer_verification, :customer_verified_at,
+                    :customer_verified_via, :otp_required
                 )""", order)
                 con.execute("""INSERT INTO daily_order_provenance
                     (order_ref, created_at, device_tag, network_tag, agent_tag)
                     VALUES (?, ?, ?, ?, ?)""",
                     (ref, stamp, device_tag, network_tag, agent_tag))
+                con.execute("DELETE FROM daily_verified_devices WHERE expires_at<=?", (stamp,))
+                if trusted_returning:
+                    con.execute("""INSERT INTO daily_order_verification_audit
+                        (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
+                        (ref, stamp, "verify", "trusted_device"))
                 # Only short-lived correlation data is kept, except disputed
                 # cases which are retained for manual incident review.
                 expiry = (now_ist() - timedelta(days=30)).isoformat(timespec="seconds")
@@ -609,6 +664,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             hashed = hashlib.sha256(raw.encode("ascii")).hexdigest()
             with get_db() as con:
                 con.execute("DELETE FROM daily_customer_devices WHERE device_hash=?", (hashed,))
+                con.execute("DELETE FROM daily_verified_devices WHERE device_hash=?", (hashed,))
         response = redirect(url_for("daily_order_page"), code=303)
         response.delete_cookie(COOKIE_NAME, path="/")
         return response
@@ -683,10 +739,25 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 SET customer_verification='verified',customer_verified_at=?,
                     customer_verified_via='sms_otp',updated_at=?
                 WHERE order_ref=?""", (stamp, stamp, order_ref))
+            # Bind the specific verified phone, name and flat to this browser.
+            # Future orders matching all three are eligible for one-tap checkout
+            # for 90 days, but different customers/details require a new OTP.
+            device_hash = hashlib.sha256(
+                request.cookies[COOKIE_NAME].encode("ascii")).hexdigest()
+            trust_expires = (now_ist() + timedelta(days=TRUST_DAYS)).isoformat(timespec="seconds")
+            con.execute("""INSERT INTO daily_verified_devices
+                (device_hash,phone,profile_hash,display_name,display_flat,verified_at,expires_at)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(device_hash,phone,profile_hash) DO UPDATE SET
+                display_name=excluded.display_name,display_flat=excluded.display_flat,
+                verified_at=excluded.verified_at,expires_at=excluded.expires_at""",
+                (device_hash, live["phone"],
+                 customer_profile_hash(live["name"], live["building_flat"]),
+                 live["name"], live["building_flat"], stamp, trust_expires))
             con.execute("""INSERT INTO daily_order_verification_audit
                 (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
                 (order_ref, stamp, "verify", "sms_otp"))
-        flash("Mobile verified. Your PureFruit order is now confirmed.", "success")
+        flash("Mobile verified. Your PureFruit order is confirmed, and this browser is trusted for 90 days.", "success")
         return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
 
     @app.post("/daily/thanks/<order_ref>/payment-made")
@@ -814,6 +885,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "orders": len(valid),
             "remaining": max(0, MAX_DAILY_ORDERS-len(valid)),
             "portions": sum(r["portions"] for r in valid),
+            # Only actual, customer-verified, undelivered orders enter the
+            # production tally. This remains independent of payment status.
+            "prepare_portions": sum(r["portions"] for r in valid
+                if r["customer_verification"] == "verified"
+                and r["status"] not in ("delivered", "cancelled")),
+            "verified_portions": sum(r["portions"] for r in valid
+                if r["customer_verification"] == "verified"),
+            "pending_portions": sum(r["portions"] for r in valid
+                if r["customer_verification"] in ("pending", "legacy")),
             "value": sum(r["total_price"] for r in valid),
             "unpaid": sum(r["payment_status"] != "paid" for r in valid),
             "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy") and r["status"] not in ("delivered", "cancelled") for r in valid),
@@ -821,6 +901,12 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "reported": sum(r["payment_status"] == "pending_verification" for r in valid),
             "morning": sum(r["portions"] for r in valid if r["delivery_slot"] == "morning"),
             "afternoon": sum(r["portions"] for r in valid if r["delivery_slot"] == "afternoon"),
+            "prepare_morning": sum(r["portions"] for r in valid
+                if r["delivery_slot"] == "morning" and r["customer_verification"] == "verified"
+                and r["status"] not in ("delivered", "cancelled")),
+            "prepare_afternoon": sum(r["portions"] for r in valid
+                if r["delivery_slot"] == "afternoon" and r["customer_verification"] == "verified"
+                and r["status"] not in ("delivered", "cancelled")),
         }
         for row in source_rows:
             row["display_state"] = order_state(row)
