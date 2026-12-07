@@ -3,6 +3,7 @@
 This feature owns separate tables. Historical subscription records are not touched.
 """
 import hashlib
+import hmac
 import io
 import re
 import secrets
@@ -26,6 +27,7 @@ JUICES = {
 WEEKDAY_MENU = ("Mosambi", "ABC", "Pineapple", "Orange", "ABC")
 SLOTS = {"morning": "8–9 AM", "afternoon": "4–5 PM"}
 STATUSES = ("new", "preparing", "delivered", "cancelled")
+VERIFICATION_METHODS = {"phone_call": "Phone call", "whatsapp_inbound": "Inbound WhatsApp"}
 MAX_DAILY_ORDERS = 1000
 COOKIE_NAME = "purefruit_daily_device"
 COOKIE_AGE = 180 * 24 * 3600
@@ -152,6 +154,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ("archived_reason", "TEXT NOT NULL DEFAULT ''"),
             ("order_type", "TEXT NOT NULL DEFAULT 'actual' CHECK(order_type IN ('actual','test'))"),
             ("order_type_changed_at", "TEXT"),
+            # Existing records remain explicitly 'legacy', never falsely marked verified.
+            ("customer_verification", "TEXT NOT NULL DEFAULT 'legacy'"),
+            ("customer_verified_at", "TEXT"),
+            ("customer_verified_via", "TEXT"),
+            ("customer_disputed_at", "TEXT"),
         ):
             if col not in columns:
                 con.execute(f"ALTER TABLE daily_orders ADD COLUMN {col} {specification}")
@@ -179,6 +186,24 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             last_seen_at TEXT NOT NULL,
             FOREIGN KEY(customer_id) REFERENCES daily_customers(id)
         )""")
+        # Pseudonymous provenance: compare submissions without storing raw IP
+        # addresses or user-agent strings. Older orders have no provenance.
+        con.execute("""CREATE TABLE IF NOT EXISTS daily_order_provenance (
+            order_ref TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            device_tag TEXT NOT NULL,
+            network_tag TEXT NOT NULL,
+            agent_tag TEXT NOT NULL
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS daily_order_provenance_time_idx ON daily_order_provenance(created_at)")
+        con.execute("""CREATE TABLE IF NOT EXISTS daily_order_verification_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_ref TEXT NOT NULL,
+            changed_at TEXT NOT NULL,
+            action TEXT NOT NULL,
+            method TEXT NOT NULL DEFAULT ''
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS daily_order_verification_audit_ref ON daily_order_verification_audit(order_ref)")
         con.execute("CREATE INDEX IF NOT EXISTS daily_orders_date_idx ON daily_orders(service_date)")
         con.execute("CREATE INDEX IF NOT EXISTS daily_orders_customer_idx ON daily_orders(customer_id)")
         con.execute("CREATE INDEX IF NOT EXISTS daily_orders_phone_idx ON daily_orders(phone)")
@@ -186,6 +211,12 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         # Restrict cleanup to the exact four references in the user's screenshot.
         # A row remains untouched if staff has verified payment since then.
         retire_screenshot_test_orders(con, now_ist().isoformat(timespec="seconds"))
+
+    def origin_tag(kind, value):
+        """Pseudonymous correlation aid, not proof of a person's identity."""
+        secret = str(app.secret_key).encode("utf-8")
+        return hmac.new(secret, (kind + ":" + str(value or "")).encode("utf-8"),
+                        hashlib.sha256).hexdigest()[:16]
 
     def label_for_juice(menu):
         if menu["juice"] == "Trial Juice":
@@ -326,6 +357,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if not re.fullmatch(r"[0-9a-f]{64}", raw_device):
             raw_device = secrets.token_hex(32)
         fingerprint = hashlib.sha256(raw_device.encode("ascii")).hexdigest()
+        # request.remote_addr may be a gateway address behind Railway. Never
+        # accept a caller-supplied forwarded IP header as evidence of identity.
+        device_tag = fingerprint[:16]
+        network_tag = origin_tag("network", request.remote_addr)
+        agent_tag = origin_tag("agent", request.headers.get("User-Agent", "")[:256])
 
         try:
             with get_db() as con:
@@ -345,6 +381,17 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (opt["service_date"],)).fetchone()[0]
                 if occupied >= MAX_DAILY_ORDERS:
                     return render_form("This delivery date is fully booked. Choose the next available day.", 409)
+                # A repeated browser cannot rapidly submit orders for many
+                # unrelated residents; no device trust or identity is implied.
+                recent_cutoff = (now_ist() - timedelta(hours=1)).isoformat(timespec="seconds")
+                recent_orders = con.execute(
+                    """SELECT COUNT(*) FROM daily_order_provenance p
+                       JOIN daily_orders o ON o.order_ref=p.order_ref
+                       WHERE p.device_tag=? AND p.created_at>=?
+                         AND o.deleted_at IS NULL AND o.order_type='actual'""",
+                    (device_tag, recent_cutoff)).fetchone()[0]
+                if recent_orders >= 3:
+                    return render_form("Too many orders from this browser. Please contact PureFruit to confirm your order.", 429)
 
                 con.execute(
                     """INSERT INTO daily_customers(phone,name,created_at,last_seen_at)
@@ -367,14 +414,28 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "total_price": qty * live["unit_price"], "delivery_slot": opt["slot"],
                     "building_flat": location, "name": name, "phone": phone,
                     "customer_id": customer_id, "updated_at": stamp,
+                    "customer_verification": "pending",
                 }
                 con.execute("""INSERT INTO daily_orders (
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
-                    total_price, delivery_slot, building_flat, name, phone, customer_id, updated_at
+                    total_price, delivery_slot, building_flat, name, phone, customer_id,
+                    updated_at, customer_verification
                 ) VALUES (
                     :order_ref, :nonce, :created_at, :service_date, :juice, :portions, :unit_price,
-                    :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id, :updated_at
+                    :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id,
+                    :updated_at, :customer_verification
                 )""", order)
+                con.execute("""INSERT INTO daily_order_provenance
+                    (order_ref, created_at, device_tag, network_tag, agent_tag)
+                    VALUES (?, ?, ?, ?, ?)""",
+                    (ref, stamp, device_tag, network_tag, agent_tag))
+                # Only short-lived correlation data is kept, except disputed
+                # cases which are retained for manual incident review.
+                expiry = (now_ist() - timedelta(days=30)).isoformat(timespec="seconds")
+                con.execute("""DELETE FROM daily_order_provenance
+                    WHERE created_at<? AND order_ref NOT IN
+                    (SELECT order_ref FROM daily_orders WHERE customer_verification='disputed')""",
+                    (expiry,))
         except sqlite3.IntegrityError:
             with get_db() as con:
                 old = con.execute("SELECT order_ref FROM daily_orders WHERE nonce=?", (nonce,)).fetchone()
@@ -451,7 +512,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ).rowcount
         if changed:
             send_daily_payment_report(order)
-            flash("Payment reported. Thank you! We'll verify it. Delivery is already confirmed.", "success")
+            flash("Payment reported. Thank you! Payment and customer confirmation are reviewed separately.", "success")
         return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
 
     @app.get("/daily/qr/<order_ref>.png")
@@ -473,6 +534,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
 
     def order_state(order):
         """Staff-facing state, not an assertion of bank credit."""
+        if order["customer_verification"] == "disputed":
+            return "disputed"
+        if order["customer_verification"] == "pending" and order["status"] not in ("delivered", "cancelled"):
+            return "unconfirmed"
         if order["status"] == "delivered":
             return "delivered"
         if order["status"] == "cancelled":
@@ -504,7 +569,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if slot_filter not in ("all", "morning", "afternoon"):
             slot_filter = "all"
         state_filter = request.args.get("state", "all")
-        if state_filter not in ("all", "new", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
+        if state_filter not in ("all", "new", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
             state_filter = "all"
         try:
             page_number = max(1, int(request.args.get("page", "1")))
@@ -532,9 +597,14 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             upcoming = [dict(r) for r in con.execute(
                 "SELECT * FROM daily_menus WHERE service_date>=? ORDER BY service_date LIMIT 8",
                 (today.isoformat(),))]
+            provenance = {r["order_ref"]: dict(r) for r in con.execute(
+                """SELECT order_ref,device_tag,network_tag,agent_tag
+                   FROM daily_order_provenance WHERE order_ref IN
+                   (SELECT order_ref FROM daily_orders WHERE service_date=?)""",
+                (selected,)).fetchall()}
 
         valid = [r for r in source_rows if r["status"] != "cancelled" and r["order_type"] != "test"]
-        status_counts = {key: 0 for key in ("new", "reported", "paid", "preparing", "delivered")}
+        status_counts = {key: 0 for key in ("new", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered")}
         for row in valid:
             state = order_state(row)
             if state in status_counts:
@@ -545,12 +615,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "portions": sum(r["portions"] for r in valid),
             "value": sum(r["total_price"] for r in valid),
             "unpaid": sum(r["payment_status"] != "paid" for r in valid),
+            "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy") and r["status"] not in ("delivered", "cancelled") for r in valid),
+            "disputed": sum(r["customer_verification"] == "disputed" for r in valid),
             "reported": sum(r["payment_status"] == "pending_verification" for r in valid),
             "morning": sum(r["portions"] for r in valid if r["delivery_slot"] == "morning"),
             "afternoon": sum(r["portions"] for r in valid if r["delivery_slot"] == "afternoon"),
         }
         for row in source_rows:
             row["display_state"] = order_state(row)
+            row["provenance"] = provenance.get(row["order_ref"], {})
         filtered = [
             row for row in source_rows
             if (slot_filter == "all" or row["delivery_slot"] == slot_filter)
@@ -560,8 +633,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                      and row["display_state"] == state_filter))
         ]
         if view == "active":
-            priority = {"new": 0, "reported": 1, "preparing": 2, "paid": 3,
-                        "delivered": 4, "cancelled": 5}
+            priority = {"unconfirmed": 0, "disputed": 1, "new": 2, "reported": 3,
+                        "preparing": 4, "paid": 5, "delivered": 6, "cancelled": 7}
             filtered.sort(key=lambda row: (
                 priority.get(row["display_state"], 6),
                 0 if row["delivery_slot"] == "morning" else 1,
@@ -651,6 +724,46 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         return redirect(url_for("daily_admin", date=service_date.isoformat(),
                                 edit_date=service_date.isoformat()))
 
+    @app.post("/staff/daily/order/<order_ref>/customer-verification")
+    @staff_only
+    def daily_customer_verification(order_ref):
+        """Staff must verify phone ownership and delivery details out of band."""
+        require_csrf()
+        action = request.form.get("action", "")
+        method = request.form.get("method", "")
+        if action not in ("verify", "dispute"):
+            abort(400)
+        if action == "verify" and (
+            method not in VERIFICATION_METHODS or request.form.get("confirmed") != "yes"
+        ):
+            abort(400, description="Verify through an actual call or inbound WhatsApp reply.")
+        stamp = now_ist().isoformat(timespec="seconds")
+        with get_db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            existing = con.execute(
+                "SELECT * FROM daily_orders WHERE order_ref=? AND deleted_at IS NULL",
+                (order_ref,)).fetchone()
+            if not existing:
+                abort(404)
+            if existing["status"] == "cancelled" and action == "verify":
+                abort(409, description="Cancelled orders cannot be verified for delivery.")
+            if action == "dispute":
+                con.execute("""UPDATE daily_orders SET customer_verification='disputed',
+                    customer_disputed_at=?,customer_verified_at=NULL,customer_verified_via=NULL,
+                    updated_at=? WHERE order_ref=?""", (stamp, stamp, order_ref))
+            else:
+                con.execute("""UPDATE daily_orders SET customer_verification='verified',
+                    customer_verified_at=?,customer_verified_via=?,
+                    customer_disputed_at=NULL,updated_at=? WHERE order_ref=?""",
+                    (stamp, method, stamp, order_ref))
+            con.execute("""INSERT INTO daily_order_verification_audit
+                (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
+                (order_ref, stamp, action, method if action == "verify" else ""))
+        flash(
+            "Customer confirmed: eligible for dispatch." if action == "verify"
+            else "Order flagged as disputed; do not prepare or deliver.", "success")
+        return redirect(url_for("daily_admin", date=existing["service_date"]))
+
     @app.post("/staff/daily/order/<order_ref>/status")
     @staff_only
     def daily_update_status(order_ref):
@@ -659,12 +772,17 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if new_status not in STATUSES:
             abort(400)
         with get_db() as con:
+            existing = con.execute(
+                "SELECT customer_verification FROM daily_orders WHERE order_ref=? AND deleted_at IS NULL",
+                (order_ref,)).fetchone()
+            if not existing:
+                abort(404)
+            if new_status in ("preparing", "delivered") and existing["customer_verification"] != "verified":
+                abort(409, description="Confirm the customer by phone or inbound WhatsApp before dispatch.")
             cur = con.execute(
                 """UPDATE daily_orders SET status=?,updated_at=? WHERE order_ref=?
                    AND deleted_at IS NULL""",
                 (new_status, now_ist().isoformat(timespec="seconds"), order_ref))
-        if not cur.rowcount:
-            abort(404)
         return redirect(url_for("daily_admin", date=request.form.get("date", "")))
 
     @app.post("/staff/daily/order/<order_ref>/paid")
