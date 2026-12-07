@@ -57,6 +57,37 @@ def sms_otp_enabled():
                     and os.getenv("MSG91_OTP_TEMPLATE_ID", "").strip()))
 
 
+def _msg91_safe_rejection_hint(message):
+    """Show only a fixed, privacy-safe vocabulary from provider rejections.
+
+    Never expose raw provider text. In particular it may include mobile
+    numbers, API keys, customer email addresses or opaque request IDs.
+    """
+    if not isinstance(message, str):
+        return ""
+    candidate = " ".join(message.split())
+    if not re.fullmatch(r"[A-Za-z ,.!?:'/-]{3,130}", candidate):
+        return ""
+    allowed = set((
+        "a about access account active activate activated activation already "
+        "all allow allowed an and api are at authentication auth available "
+        "balance blocked cannot cap channel check configuration configured "
+        "country credit credits current customer denied disabled do due "
+        "email enabled error exceeded expired failed failure for free from "
+        "has have in inactive incorrect insufficient invalid is it key "
+        "limit message missing mobile monthly must no not number of on "
+        "only otp out permission permissions plan please provider quota "
+        "rate reached request required restricted retry send sending sent "
+        "service sms status subscription the this to token try unable "
+        "unavailable unauthorized user valid verification verify wallet "
+        "widget with wrong your"
+    ).split())
+    words = re.findall(r"[A-Za-z]+", candidate.lower())
+    if words and all(word in allowed for word in words):
+        return candidate[:110]
+    return ""
+
+
 def msg91_widget_send(mobile):
     """Return (opaque provider request ID, safe staff-only failure category).
     
@@ -77,10 +108,16 @@ def msg91_widget_send(mobile):
         if response.status_code != 200:
             return None, "Provider HTTP " + str(int(response.status_code))
         payload = response.json()
+        if not isinstance(payload, dict):
+            return None, "Unexpected provider response format"
         request_id = payload.get("message")
-        if (payload.get("type") == "success" and isinstance(request_id, str)
-                and re.fullmatch(r"[A-Za-z0-9_-]{8,160}", request_id)):
-            return request_id, ""
+        if payload.get("type") == "success":
+            if (isinstance(request_id, str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{8,160}", request_id)):
+                return request_id, ""
+            # Treat malformed success as a protocol problem, NOT a failed SMS:
+            # the SMS might have been initiated despite missing reqId.
+            return None, "MSG91 returned success without a usable OTP request ID"
         # Categorize known errors without exposing raw MSG91 responses, tokens,
         # mobile numbers or provider request details to the user interface.
         message = str(payload.get("message") or "").lower()
@@ -116,7 +153,18 @@ def msg91_widget_send(mobile):
         raw_code = str(payload.get("code") or "").strip()
         if re.fullmatch(r"[0-9]{1,5}", raw_code):
             return None, "Provider rejected SMS request (code " + raw_code + ")"
-        return None, "Provider rejected SMS request"
+        # Only staff sees this hint. The raw provider message is never stored.
+        # For undocumented responses, record just the safe type and message
+        # length to differentiate rejection from response-format problems.
+        hint = _msg91_safe_rejection_hint(payload.get("message"))
+        if hint:
+            return None, "Provider rejected SMS request: " + hint
+        provider_type = str(payload.get("type") or "missing")
+        if not re.fullmatch(r"[A-Za-z_-]{1,24}", provider_type):
+            provider_type = "unknown"
+        msg_len = min(len(str(payload.get("message") or "")), 999)
+        return None, ("Provider rejected SMS request (type " + provider_type
+                      + "; message length " + str(msg_len) + ")")
     except requests.Timeout:
         return None, "Provider timeout"
     except requests.RequestException:
@@ -1090,7 +1138,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-07.4-authkey",
+            "diagnostics_version": "2026-12-07.5-msg91-errors",
             "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
                      else "Legacy SendOTP configured" if sms_otp_enabled()
                      else "Phone-call verification only — OTP not configured"),
