@@ -55,9 +55,12 @@ def sms_otp_enabled():
 
 
 def msg91_widget_send(mobile):
-    """Send through MSG91's configured Widget. An opaque request ID is returned."""
+    """Return (opaque provider request ID, safe staff-only failure category).
+    
+    Never log or render provider response bodies: they may contain account data.
+    """
     if not msg91_widget_enabled():
-        return None
+        return None, "Widget credentials missing"
     try:
         response = requests.post("https://api.msg91.com/api/v5/widget/sendOtp",
             headers={"content-type": "application/json"},
@@ -66,15 +69,32 @@ def msg91_widget_send(mobile):
                   "tokenAuth": os.environ["MSG91_WIDGET_TOKEN_AUTH"].strip()},
             timeout=8)
         if response.status_code != 200:
-            return None
+            return None, "Provider HTTP " + str(int(response.status_code))
         payload = response.json()
         request_id = payload.get("message")
         if (payload.get("type") == "success" and isinstance(request_id, str)
                 and re.fullmatch(r"[A-Za-z0-9_-]{8,160}", request_id)):
-            return request_id
-    except (requests.RequestException, ValueError, TypeError, KeyError):
-        pass
-    return None
+            return request_id, ""
+        # Categorize known errors without exposing raw MSG91 responses, tokens,
+        # mobile numbers or provider request details to the user interface.
+        message = str(payload.get("message") or "").lower()
+        if "widget" in message and ("invalid" in message or "not found" in message):
+            return None, "Widget ID rejected"
+        if "auth" in message or "token" in message:
+            return None, "Widget token or authentication rejected"
+        if "invalid" in message and ("mobile" in message or "number" in message):
+            return None, "Mobile number rejected"
+        if "limit" in message or "exceeded" in message:
+            return None, "Provider rate limit"
+        if "country" in message or "restricted" in message:
+            return None, "Widget country restriction"
+        return None, "Provider rejected SMS request"
+    except requests.Timeout:
+        return None, "Provider timeout"
+    except requests.RequestException:
+        return None, "Provider network error"
+    except (ValueError, TypeError, KeyError):
+        return None, "Unexpected provider response"
 
 
 def msg91_widget_verify(mobile, request_id, otp):
@@ -271,6 +291,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ("otp_attempts", "INTEGER NOT NULL DEFAULT 0"),
             ("otp_provider", "TEXT NOT NULL DEFAULT 'sendotp'"),
             ("otp_widget_req_id", "TEXT"),
+            ("otp_send_error", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in columns:
                 con.execute(f"ALTER TABLE daily_orders ADD COLUMN {col} {specification}")
@@ -398,16 +419,17 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 (stamp, order_ref))
             phone = row["phone"]
         if row["otp_provider"] == "widget":
-            req_id = msg91_widget_send(phone)
+            req_id, error = msg91_widget_send(phone)
             delivered = bool(req_id)
         else:
             req_id = None
             delivered = msg91_otp_api("", phone)
+            error = "" if delivered else "SendOTP provider rejected SMS"
         with get_db() as con:
             con.execute(
-                """UPDATE daily_orders SET otp_send_state=?,otp_widget_req_id=?
+                """UPDATE daily_orders SET otp_send_state=?,otp_widget_req_id=?,otp_send_error=?
                    WHERE order_ref=? AND otp_last_sent_at=? AND otp_send_state='sending'""",
-                ("sent" if delivered else "failed", req_id, order_ref, stamp))
+                ("sent" if delivered else "failed", req_id, error, order_ref, stamp))
         return delivered
 
     def send_sms_otp_for_new_order(order_ref, raw_device):
@@ -441,15 +463,16 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             con.execute("""UPDATE daily_orders SET otp_last_sent_at=?,otp_send_count=1,
                 otp_send_state='sending' WHERE order_ref=?""", (stamp, order_ref))
         if row["otp_provider"] == "widget":
-            req_id = msg91_widget_send(row["phone"])
+            req_id, error = msg91_widget_send(row["phone"])
             delivered = bool(req_id)
         else:
             req_id = None
             delivered = msg91_otp_api("", row["phone"])
+            error = "" if delivered else "SendOTP provider rejected SMS"
         with get_db() as con:
-            con.execute("""UPDATE daily_orders SET otp_send_state=?,otp_widget_req_id=?
+            con.execute("""UPDATE daily_orders SET otp_send_state=?,otp_widget_req_id=?,otp_send_error=?
                 WHERE order_ref=? AND otp_last_sent_at=? AND otp_send_state='sending'""",
-                ("sent" if delivered else "failed", req_id, order_ref, stamp))
+                ("sent" if delivered else "failed", req_id, error, order_ref, stamp))
         return delivered
 
     def origin_tag(kind, value):
