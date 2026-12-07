@@ -100,8 +100,13 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertEqual(orders[0]["order_type"], "actual")
         self.assertEqual(orders[0]["building_flat"], "Tower B / 1204")
         thanks = self.client.get(response.headers["Location"])
-        self.assertIn(b"Order confirmed", thanks.data)
-        self.assertIn(b"whether you pay now or later", thanks.data)
+        self.assertIn(b"Order request received", thanks.data)
+        self.assertIn(b"Not yet confirmed for delivery", thanks.data)
+        self.assertEqual(orders[0]["customer_verification"], "pending")
+        with app_module.get_db() as con:
+            self.assertEqual(con.execute(
+                "SELECT COUNT(*) FROM daily_order_provenance"
+            ).fetchone()[0], 1)
         # A repeated POST with the same nonce never creates a duplicate.
         repeat = self.client.post("/order", data=fields)
         self.assertEqual(repeat.status_code, 303)
@@ -295,7 +300,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"Copy UPI ID", page.data)
         self.assertIn(b"Pay to UPI ID", page.data)
         self.assertIn(b"Open QR image to save", page.data)
-        self.assertIn(b"Order confirmed", page.data)
+        self.assertIn(b"Order request received", page.data)
         self.assertIn(b"I've made payment", page.data)
         # The customer requested no PhonePe or Google Pay buttons.
         self.assertNotIn(b'id="upi-phonepe"', page.data)
@@ -307,7 +312,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertNotIn(b"phonepe://pay?", page.data)
         self.assertNotIn(b"tez://upi/pay?", page.data)
         self.assertNotIn(b'href="upi://pay?', page.data)
-        self.assertNotIn(b"wa.me/", page.data)
+        self.assertIn(b"wa.me/918074062979", page.data)
         ref = order.headers["Location"].rsplit("/", 1)[-1]
         qr = self.client.get("/daily/qr/"+ref+".png")
         self.assertEqual(qr.status_code, 200)
@@ -325,6 +330,8 @@ class DailyOrdersTest(unittest.TestCase):
         self.open_menu()
         for qty in (1, 2, 5, 10):
             with self.subTest(qty=qty):
+                # A distinct customer browser for each independent order.
+                self.client = app.test_client()
                 fields = self.form_fields()
                 fields["portions"] = str(qty)
                 response = self.client.post("/order", data=fields, follow_redirects=False)
@@ -454,8 +461,8 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertEqual(row["status"], "new")
         thanks = self.client.get(reported.headers["Location"])
         self.assertIn(b"Payment reported", thanks.data)
-        self.assertIn(b"delivery is already confirmed", thanks.data.lower())
-        self.assertNotIn(b"wa.me/", thanks.data)
+        self.assertIn(b"Customer confirmation is a separate requirement", thanks.data)
+        self.assertIn(b"wa.me/", thanks.data)
         # Repeated tapping is safe.
         self.assertEqual(self.client.post(path, data={"csrf_token": csrf}).status_code, 303)
         with app_module.get_db() as con:
@@ -486,6 +493,92 @@ class DailyOrdersTest(unittest.TestCase):
             other_csrf = sess["csrf_token"]
         rejected = other_browser.post(path, data={"csrf_token": other_csrf})
         self.assertEqual(rejected.status_code, 403)
+
+    def test_unverified_order_cannot_be_dispatched_until_staff_confirms(self):
+        self.open_menu()
+        posted = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+        self.assertEqual(posted.status_code, 303)
+        ref = posted.headers["Location"].split("/")[-1]
+        order_url = "/staff/daily/order/" + ref
+        with app_module.get_db() as con:
+            self.assertEqual(con.execute("SELECT customer_verification FROM daily_orders").fetchone()[0],
+                             "pending")
+        # Public customers and unverified orders cannot approve themselves.
+        forbidden = self.client.post(order_url + "/customer-verification",
+                                     data={"action": "verify", "method": "phone_call", "confirmed": "yes"})
+        self.assertEqual(forbidden.status_code, 302)
+        csrf = self.staff_login()
+        for next_state in ("preparing", "delivered"):
+            blocked = self.client.post(order_url + "/status", data={
+                "csrf_token": csrf, "status": next_state, "date": self.service_date,
+            })
+            self.assertEqual(blocked.status_code, 409)
+        missing_evidence = self.client.post(order_url + "/customer-verification", data={
+            "csrf_token": csrf, "action": "verify", "method": "phone_call",
+        })
+        self.assertEqual(missing_evidence.status_code, 400)
+        confirmed = self.client.post(order_url + "/customer-verification", data={
+            "csrf_token": csrf, "action": "verify", "method": "whatsapp_inbound",
+            "confirmed": "yes",
+        })
+        self.assertEqual(confirmed.status_code, 302)
+        with app_module.get_db() as con:
+            row = con.execute("SELECT customer_verification,customer_verified_via FROM daily_orders").fetchone()
+        self.assertEqual((row["customer_verification"], row["customer_verified_via"]),
+                         ("verified", "whatsapp_inbound"))
+        for next_state in ("preparing", "delivered"):
+            allowed = self.client.post(order_url + "/status", data={
+                "csrf_token": csrf, "status": next_state, "date": self.service_date,
+            })
+            self.assertEqual(allowed.status_code, 302)
+        self.assertIn(b"Delivery confirmed", self.client.get(posted.headers["Location"]).data)
+
+    def test_disputed_order_blocked_and_audit_preserved(self):
+        self.open_menu()
+        posted = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+        ref = posted.headers["Location"].split("/")[-1]
+        csrf = self.staff_login()
+        marked = self.client.post("/staff/daily/order/"+ref+"/customer-verification", data={
+            "csrf_token": csrf, "action": "dispute",
+        })
+        self.assertEqual(marked.status_code, 302)
+        with app_module.get_db() as con:
+            row = con.execute("SELECT customer_verification FROM daily_orders WHERE order_ref=?",
+                              (ref,)).fetchone()
+            security = con.execute(
+                "SELECT device_tag,network_tag,agent_tag FROM daily_order_provenance WHERE order_ref=?",
+                (ref,)).fetchone()
+            audit = con.execute(
+                "SELECT action FROM daily_order_verification_audit WHERE order_ref=?",
+                (ref,)).fetchone()
+        self.assertEqual(row["customer_verification"], "disputed")
+        self.assertEqual(audit["action"], "dispute")
+        self.assertEqual(len(security["device_tag"]), 16)
+        self.assertEqual(len(security["network_tag"]), 16)
+        self.assertEqual(len(security["agent_tag"]), 16)
+        blocked = self.client.post("/staff/daily/order/"+ref+"/status", data={
+            "csrf_token": csrf, "status": "delivered",
+        })
+        self.assertEqual(blocked.status_code, 409)
+        dashboard = self.client.get("/staff?date="+self.service_date+"&state=disputed")
+        self.assertIn(b"Origin clues", dashboard.data)
+        self.assertIn(b"Disputed", dashboard.data)
+        self.assertIn(ref.encode(), dashboard.data)
+
+    def test_origin_rate_limit_limits_multiple_residents_per_browser(self):
+        self.open_menu()
+        for i in range(3):
+            fields = self.form_fields()
+            fields["customer_mobile"] = f"987654321{i}"
+            fields["customer_name"] = "Resident " + str(i)
+            self.assertEqual(self.client.post("/order", data=fields).status_code, 303)
+        blocked = self.client.post("/order", data=self.form_fields())
+        self.assertEqual(blocked.status_code, 429)
+        with app_module.get_db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM daily_orders").fetchone()[0], 3)
+            device_tags = [r[0] for r in con.execute(
+                "SELECT device_tag FROM daily_order_provenance").fetchall()]
+        self.assertEqual(len(set(device_tags)), 1)
 
     def test_mobile_and_name_are_required(self):
         self.open_menu()
