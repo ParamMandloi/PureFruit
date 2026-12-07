@@ -646,7 +646,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-07.5-msg91-errors",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-07.6-msg91-redacted",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -713,6 +713,37 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"SMS service unavailable", page.data)
             self.assertNotIn(b"private-api-key", page.data)
+
+    def test_provider_partial_error_redacts_unknown_words_and_numbers(self):
+        self.open_menu()
+        config={
+            "MSG91_AUTH_KEY":"private-test-auth-key",
+            "MSG91_WIDGET_ID":"test-widget-id",
+            "MSG91_WIDGET_TOKEN_AUTH":"",
+        }
+        with patch.dict(os.environ,config), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code=200
+            api.return_value.json.return_value={
+                "type":"error",
+                "message":"Please contact support with ticket 919999999999"
+            }
+            placed=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                row=con.execute(
+                    "SELECT otp_send_error,customer_verification FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+            reason=row["otp_send_error"]
+            self.assertEqual(
+                reason,
+                "Provider rejected SMS request: Please contact support with [redacted]"
+            )
+            self.assertEqual(row["customer_verification"],"pending")
+            self.staff_login()
+            staff=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"Please contact support with [redacted]",staff.data)
+            self.assertNotIn(b"919999999999",staff.data)
+            self.assertNotIn(b"private-test-auth-key",staff.data)
 
     def test_provider_unknown_sensitive_error_is_redacted(self):
         self.open_menu()
@@ -1454,7 +1485,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-07.5-msg91-errors",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-07.6-msg91-redacted",page.data)
         self.assertIn(b"Phone-call verification only",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
