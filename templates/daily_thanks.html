@@ -13,9 +13,22 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 
 .note{font-size:12px;color:#666;margin:15px 0 0}.ok{display:inline-block;background:#eaf6ed;color:#206437;border-radius:12px;padding:4px 10px;font-size:12px;font-weight:700}
 </style></head><body><main><div class="logo">PureFruit</div><section class="card">
-<span class="ok">✓ Order confirmed</span>
+{% if order.customer_verification == 'verified' %}
+<span class="ok">✓ Customer confirmed</span>
 <h1>Your juice is booked!</h1>
-<div class="success"><strong>Your order is confirmed.</strong><br>Your juice will be delivered in the selected slot whether you pay now or later. Payment is optional at checkout.</div>
+<div class="success"><strong>Delivery confirmed.</strong><br>We have verified your order details. You may pay now or later.</div>
+{% elif order.customer_verification == 'disputed' %}
+<span class="ok">Order under review</span>
+<h1>Please contact PureFruit</h1>
+<div class="instructions">This order has been flagged for review and will not be dispatched without a fresh confirmation.</div>
+{% else %}
+<span class="ok">Order request received</span>
+<h1>Please confirm your order</h1>
+<div class="instructions"><strong>Not yet confirmed for delivery.</strong><br>To prevent false orders, please send the reference below from your registered WhatsApp number, or answer our verification call. We will confirm your flat and number of portions before dispatch.
+  <p><a class="pay" href="https://wa.me/918074062979?text={{ ('Please confirm my PureFruit order ' ~ order.order_ref ~ ' for ' ~ order.building_flat ~ ', ' ~ order.portions ~ ' portions.') | urlencode }}" target="_blank" rel="noopener">Confirm via WhatsApp</a></p>
+  <small>Sending this message does not automatically confirm the order; PureFruit staff will check the sender number.</small>
+</div>
+{% endif %}
 {% with notices = get_flashed_messages(with_categories=true) %}
   {% for category, message in notices %}<p class="flash" role="status">{{ message }}</p>{% endfor %}
 {% endwith %}
@@ -30,10 +43,10 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 {% if order.payment_status == 'paid' %}
   <p class="ok">✓ Payment received and verified</p>
 {% elif order.payment_status == 'pending_verification' %}
-  <p class="success"><strong>Payment reported — thank you!</strong><br>Our team will check the bank credit. Your delivery is already confirmed. Please don't pay a second time unless we contact you.</p>
+  <p class="success"><strong>Payment reported — thank you!</strong><br>Our team will verify the bank credit. Customer confirmation is a separate requirement. Please don't pay twice.</p>
 {% else %}
   <h2 style="font-size:18px;margin:0 0 6px">Optional UPI payment</h2>
-  <p class="note">Your order is confirmed whether you pay now or later. Pay using the mobile number or UPI QR below.</p>
+  <p class="note">Payment is optional now. Delivery proceeds only after our team confirms the customer's order by phone or inbound WhatsApp.</p>
   <p class="amount">₹{{ order.total_price }}</p>
   <p class="note">{{ order.portions }} portion(s) × ₹{{ order.unit_price }} per portion = <strong>₹{{ order.total_price }}</strong></p>
   <div class="mobile-pay" aria-label="Recommended payment using mobile number">
@@ -62,7 +75,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   <img src="{{ url_for('daily_payment_qr', order_ref=order.order_ref) }}" alt="Recipient UPI QR with ₹{{ order.total_price }} prefilled">
   <p class="qr-action"><a href="{{ url_for('daily_payment_qr', order_ref=order.order_ref) }}" target="_blank" rel="noopener">Open QR image to save</a></p>
   <details class="note"><summary>Payment declined?</summary>
-    <p>Use the mobile-number route (9619140077), which has been tested with the intended account. If that is also declined, don't keep retrying; the bank or UPI provider may be blocking the transfer. Your order remains confirmed for delivery.</p>
+    <p>Use the mobile-number route (9619140077), which has been tested with the intended account. If that is also declined, don't keep retrying; the bank or UPI provider may be blocking the transfer. Your order still requires customer confirmation before delivery.</p>
   </details>
   <form method="post" action="{{ url_for('daily_report_payment', order_ref=order.order_ref) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
