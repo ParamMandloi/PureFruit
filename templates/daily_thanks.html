@@ -164,7 +164,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   }
   let typingTimer;
   input.addEventListener('input',function(){
-    input.value=input.value.replace(/\\D/g,'').slice(0,6);
+    input.value=input.value.replace(/[^0-9]/g,'').slice(0,6);
     clearTimeout(typingTimer);
     if(input.value.length===6)typingTimer=setTimeout(verifyOnce,350);
   });
@@ -178,7 +178,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
     navigator.credentials.get({
       otp:{transport:['sms']},signal:controller.signal
     }).then(function(credential){
-      if(credential && /^\\d{6}$/.test(credential.code)){
+      if(credential && /^[0-9]{6}$/.test(credential.code)){
         input.value=credential.code;
         verifyOnce();
       }
