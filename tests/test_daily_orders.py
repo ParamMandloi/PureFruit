@@ -646,7 +646,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-07.4-authkey",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-07.5-msg91-errors",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -690,6 +690,70 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn(b"navigator.credentials.get", page.data)
             self.assertIn(b"form.requestSubmit()", page.data)
             self.assertIn(b"MSG91 accepted the SMS request", page.data)
+
+    def test_provider_unknown_safe_plaintext_reason_on_staff_screen(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "private-api-key",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "error", "message": "SMS service not activated"
+            }
+            placed = self.client.post("/order", data=self.form_fields(),
+                                      follow_redirects=False)
+            ref = placed.headers["Location"].rsplit("/", 1)[-1]
+            with app_module.get_db() as con:
+                reason = con.execute("SELECT otp_send_error FROM daily_orders WHERE order_ref=?",
+                                     (ref,)).fetchone()["otp_send_error"]
+            self.assertEqual(reason, "Provider rejected SMS request: SMS service not activated")
+            self.staff_login()
+            page = self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"SMS service not activated", page.data)
+            self.assertNotIn(b"private-api-key", page.data)
+
+    def test_provider_unknown_sensitive_error_is_redacted(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "private-api-key",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "error", "message": "Unrecognized value 919999999999 or secret-abcxyz0123456789"
+            }
+            placed = self.client.post("/order", data=self.form_fields(),
+                                      follow_redirects=False)
+            ref = placed.headers["Location"].rsplit("/", 1)[-1]
+            with app_module.get_db() as con:
+                reason = con.execute("SELECT otp_send_error FROM daily_orders WHERE order_ref=?",
+                                     (ref,)).fetchone()["otp_send_error"]
+            self.assertIn("Provider rejected SMS request (type error;", reason)
+            self.assertNotIn("919999999999", reason)
+            self.assertNotIn("abcxyz", reason)
+
+    def test_provider_malformed_success_does_not_confirm_order(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "private-api-key",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "success", "message": {"reqId": "abcdef01234567"}
+            }
+            placed = self.client.post("/order", data=self.form_fields(),
+                                      follow_redirects=False)
+            ref = placed.headers["Location"].rsplit("/", 1)[-1]
+            with app_module.get_db() as con:
+                row = con.execute("SELECT otp_send_state,otp_send_error,customer_verification "
+                                  "FROM daily_orders WHERE order_ref=?", (ref,)).fetchone()
+            self.assertEqual(tuple(row),
+                ("failed", "MSG91 returned success without a usable OTP request ID", "pending"))
 
     def test_msg91_widget_captcha_api_failure_is_explained_privately(self):
         self.open_menu()
@@ -1390,7 +1454,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-07.4-authkey",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-07.5-msg91-errors",page.data)
         self.assertIn(b"Phone-call verification only",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
