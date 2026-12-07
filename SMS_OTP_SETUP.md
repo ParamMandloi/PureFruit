@@ -36,6 +36,33 @@ Do **not** set `MSG91_OTP_TEMPLATE_ID` for the default Widget setup. That variab
 is for the older DLT-template SendOTP API. When all three Widget variables exist,
 Widget mode takes priority for new orders.
 
+## SMS delivery and one-time-code autofill
+
+- The OTP input appears **on the next step immediately after submitting /order**.
+  It is shown even when an SMS send fails, but verification stays disabled
+  until MSG91 accepts an SMS send request. The order remains unconfirmed.
+- Staff's private dashboard shows "SMS send failures" and safe error categories,
+  such as "Widget ID rejected" or "Widget token or authentication rejected";
+  no MSG91 account keys, OTPs, mobile numbers or raw provider error bodies
+  are shown in the diagnostics.
+- An accepted MSG91 request is not proof of SMS delivery. To diagnose a missing
+  SMS, check **MSG91 → OTP Widget/SDK → Widget Logs** for the order time.
+  Confirm India SMS is selected, the widget ID and token are correct and
+  the account is eligible for live sends. Check Spam/Blocked SMS on the phone.
+- PureFruit enables `autocomplete="one-time-code"` (native iOS/Android
+  autofill suggestions) and conditionally listens via Android's WebOTP API.
+  When a six-digit code fills, the browser can submit it automatically.
+  **Automatic SMS reading is not guaranteed**: WebOTP requires an
+  origin-bound SMS formatted with a final line like
+  `@www.purefruit.in #123456`. MSG91's default template may not include
+  that line. Do not silently change the provider's default SMS without
+  checking MSG91's approved template/registration rules. Manual entry
+  always remains available.
+- The order screen now explicitly says SMS verification is necessary
+  **only on the first order** from that browser for the specific mobile,
+  name and flat. Reverification is required when the browser or details
+  change or trust expires after 90 days.
+
 ## Test before relying on it
 
 1. Confirm the latest deployment in Railway; use a consenting real Indian mobile.
