@@ -40,10 +40,80 @@ OTP_MAX_ATTEMPTS = 5
 TRUST_DAYS = 90
 
 
-def sms_otp_enabled():
-    """Only enable automatic SMS verification when provider setup is complete."""
+def msg91_widget_enabled():
+    """Widget configuration; all three provider values are required."""
     return bool(os.getenv("MSG91_AUTH_KEY", "").strip()
-                and os.getenv("MSG91_OTP_TEMPLATE_ID", "").strip())
+                and os.getenv("MSG91_WIDGET_ID", "").strip()
+                and os.getenv("MSG91_WIDGET_TOKEN_AUTH", "").strip())
+
+
+def sms_otp_enabled():
+    """Prefer Widget OTP; retain old SendOTP for previously created orders."""
+    return bool(msg91_widget_enabled()
+                or (os.getenv("MSG91_AUTH_KEY", "").strip()
+                    and os.getenv("MSG91_OTP_TEMPLATE_ID", "").strip()))
+
+
+def msg91_widget_send(mobile):
+    """Send through MSG91's configured Widget. An opaque request ID is returned."""
+    if not msg91_widget_enabled():
+        return None
+    try:
+        response = requests.post("https://api.msg91.com/api/v5/widget/sendOtp",
+            headers={"content-type": "application/json"},
+            json={"widgetId": os.environ["MSG91_WIDGET_ID"].strip(),
+                  "identifier": "91" + mobile,
+                  "tokenAuth": os.environ["MSG91_WIDGET_TOKEN_AUTH"].strip()},
+            timeout=8)
+        if response.status_code != 200:
+            return None
+        payload = response.json()
+        request_id = payload.get("message")
+        if (payload.get("type") == "success" and isinstance(request_id, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{8,160}", request_id)):
+            return request_id
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def msg91_widget_verify(mobile, request_id, otp):
+    """Verify OTP AND JWT with MSG91; never trust only a browser-side result."""
+    if (not msg91_widget_enabled() or not isinstance(request_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{8,160}", request_id)):
+        return False
+    try:
+        first = requests.post("https://api.msg91.com/api/v5/widget/verifyOtp",
+            headers={"content-type": "application/json"},
+            json={"widgetId": os.environ["MSG91_WIDGET_ID"].strip(),
+                  "reqId": request_id, "otp": otp,
+                  "tokenAuth": os.environ["MSG91_WIDGET_TOKEN_AUTH"].strip()},
+            timeout=8)
+        if first.status_code != 200:
+            return False
+        result = first.json()
+        jwt = result.get("message")
+        if (result.get("type") != "success" or not isinstance(jwt, str)
+                or not 20 <= len(jwt) <= 8192
+                or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", jwt)):
+            return False
+        # The verified access-token's phone MUST match the ordered mobile.
+        # Keep MSG91's main authkey strictly server-side in Railway.
+        second = requests.post("https://api.msg91.com/api/v5/widget/verifyAccessToken",
+            headers={"content-type": "application/json",
+                     "authkey": os.environ["MSG91_AUTH_KEY"].strip()},
+            json={"access-token": jwt}, timeout=8)
+        if second.status_code != 200:
+            return False
+        checked = second.json()
+        number = checked.get("message")
+        if checked.get("type") != "success" or not isinstance(number, str):
+            return False
+        numeric = re.sub(r"\D", "", number)
+        return (hmac.compare_digest(numeric, "91" + mobile)
+                or hmac.compare_digest(numeric, mobile))
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return False
 
 
 def msg91_otp_api(endpoint, mobile, code=None):
@@ -199,6 +269,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ("otp_send_state", "TEXT NOT NULL DEFAULT 'not_sent'"),
             ("otp_send_count", "INTEGER NOT NULL DEFAULT 0"),
             ("otp_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("otp_provider", "TEXT NOT NULL DEFAULT 'sendotp'"),
+            ("otp_widget_req_id", "TEXT"),
         ):
             if col not in columns:
                 con.execute(f"ALTER TABLE daily_orders ADD COLUMN {col} {specification}")
@@ -325,12 +397,17 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                    otp_attempts=0,otp_send_state='sending' WHERE order_ref=?""",
                 (stamp, order_ref))
             phone = row["phone"]
-        delivered = msg91_otp_api("", phone)
+        if row["otp_provider"] == "widget":
+            req_id = msg91_widget_send(phone)
+            delivered = bool(req_id)
+        else:
+            req_id = None
+            delivered = msg91_otp_api("", phone)
         with get_db() as con:
             con.execute(
-                """UPDATE daily_orders SET otp_send_state=? WHERE order_ref=?
-                   AND otp_last_sent_at=? AND otp_send_state='sending'""",
-                ("sent" if delivered else "failed", order_ref, stamp))
+                """UPDATE daily_orders SET otp_send_state=?,otp_widget_req_id=?
+                   WHERE order_ref=? AND otp_last_sent_at=? AND otp_send_state='sending'""",
+                ("sent" if delivered else "failed", req_id, order_ref, stamp))
         return delivered
 
     def send_sms_otp_for_new_order(order_ref, raw_device):
@@ -363,11 +440,16 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 return False
             con.execute("""UPDATE daily_orders SET otp_last_sent_at=?,otp_send_count=1,
                 otp_send_state='sending' WHERE order_ref=?""", (stamp, order_ref))
-        delivered = msg91_otp_api("", row["phone"])
+        if row["otp_provider"] == "widget":
+            req_id = msg91_widget_send(row["phone"])
+            delivered = bool(req_id)
+        else:
+            req_id = None
+            delivered = msg91_otp_api("", row["phone"])
         with get_db() as con:
-            con.execute("""UPDATE daily_orders SET otp_send_state=?
+            con.execute("""UPDATE daily_orders SET otp_send_state=?,otp_widget_req_id=?
                 WHERE order_ref=? AND otp_last_sent_at=? AND otp_send_state='sending'""",
-                ("sent" if delivered else "failed", order_ref, stamp))
+                ("sent" if delivered else "failed", req_id, order_ref, stamp))
         return delivered
 
     def origin_tag(kind, value):
@@ -600,17 +682,18 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "customer_verified_at": stamp if trusted_returning else None,
                     "customer_verified_via": "trusted_device" if trusted_returning else None,
                     "otp_required": int(sms_otp_enabled() and not trusted_returning),
+                    "otp_provider": "widget" if msg91_widget_enabled() else "sendotp",
                 }
                 con.execute("""INSERT INTO daily_orders (
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
                     total_price, delivery_slot, building_flat, name, phone, customer_id,
                     updated_at, customer_verification, customer_verified_at,
-                    customer_verified_via, otp_required
+                    customer_verified_via, otp_required, otp_provider
                 ) VALUES (
                     :order_ref, :nonce, :created_at, :service_date, :juice, :portions, :unit_price,
                     :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id,
                     :updated_at, :customer_verification, :customer_verified_at,
-                    :customer_verified_via, :otp_required
+                    :customer_verified_via, :otp_required, :otp_provider
                 )""", order)
                 con.execute("""INSERT INTO daily_order_provenance
                     (order_ref, created_at, device_tag, network_tag, agent_tag)
@@ -724,7 +807,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             if live["otp_attempts"] >= OTP_MAX_ATTEMPTS:
                 abort(429, description="Too many incorrect codes. Request a new one.")
             con.execute("UPDATE daily_orders SET otp_attempts=otp_attempts+1 WHERE order_ref=?", (order_ref,))
-        if not msg91_otp_api("/verify", order["phone"], code):
+        if order["otp_provider"] == "widget":
+            valid_otp = msg91_widget_verify(order["phone"], live["otp_widget_req_id"], code)
+        else:
+            valid_otp = msg91_otp_api("/verify", order["phone"], code)
+        if not valid_otp:
             flash("Incorrect or expired code. Check your SMS and try again.", "error")
             return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
         stamp = now_ist().isoformat(timespec="seconds")
@@ -770,8 +857,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         order = order_by_ref(order_ref)
         if not order or order.get("deleted_at") or order["status"] == "cancelled":
             abort(404)
-        customer = browser_customer()
-        if not customer or customer["id"] != order.get("customer_id"):
+        if not same_order_browser(order_ref):
             abort(403, description="Open the payment page on the same device used to place the order.")
         stamp = now_ist().isoformat(timespec="seconds")
         with get_db() as con:

@@ -1,48 +1,87 @@
-# PureFruit SMS OTP activation (daily orders)
+# PureFruit OTP activation — MSG91 Widget (default SMS, no own DLT template)
 
-SMS OTP uses MSG91's SendOTP and VerifyOTP APIs. It replaces WhatsApp-based confirmation for new daily juice orders **only after both Railway variables below are configured**. Subscription payments and historic daily orders remain unchanged.
+PureFruit now supports MSG91's **OTP Widget REST APIs** directly from Flask. Customers
+see the existing compact PureFruit six-digit OTP form, not a separate Widget popup.
+Only after an actual verified mobile response from MSG91 does staff see a confirmed
+order and include its portions in **Prepare now · verified**.
 
-## MSG91 prerequisites
+## Do this in MSG91
 
-1. Create or sign into an MSG91 business account at https://msg91.com/ and set up SMS OTP.
-2. Complete the appropriate Indian DLT entity, sender ID and SMS template registration/approval for business SMS as required by your provider. Follow MSG91 account instructions (some OTP widget routes may use provider-managed templates; this integration uses **SendOTP**, not the OTP widget).
-3. In MSG91's OTP templates, create a template that contains the exact `##OTP##` placeholder. Example text: `Your PureFruit order confirmation code is ##OTP##. Valid for 5 minutes. Do not share this code.` Use the corresponding approved DLT content. Obtain the OTP template's `template_id`.
-4. Obtain an MSG91 **authkey** with access to SendOTP and VerifyOTP.
-5. In **Railway → PureFruit → Variables**, set:
-   - `MSG91_AUTH_KEY` = secret authkey (NEVER put it in GitHub or send it in chat).
-   - `MSG91_OTP_TEMPLATE_ID` = the OTP template ID (not the DLT content template ID).
-   Both are required. Deploy/redeploy the service after saving.
-6. Confirm the latest GitHub commit is running, then test a new order with a real test mobile number, verify an incorrect OTP cannot be accepted, and verify the real SMS OTP can confirm it. Confirm staff cannot mark an unverified order Preparing or Delivered.
-7. Test failure modes: missing SMS / wrong number / expired code / repeated resend; check SMS provider delivery logs. Never use a production number without its owner's permission.
+1. Open **Widgets → SecureOTPWidget0PHF** (use the actual widget you created).
+2. Under **Widget Settings**, choose mobile-number OTP and **six digits**. SMS
+   is the primary channel. For the default MSG91 SMS template, keep **Use Default
+   Configuration** and no fallback channel. Enable **India only** under Country
+   Wise Restriction if only serving Indian numbers. Skip Demo Credentials for live.
+3. Under **Tokens**, rotate any token that appeared in public/shared screenshots
+   and select the new widget token under **Client Side Integration**. Its value
+   is used **server-side** by PureFruit; it is **never placed in page HTML**.
+4. On **Server Side Integration**, click **Get Authkey** to generate an account
+   API key. Treat this as sensitive: never post its value in chat, screenshots,
+   repository code, or website HTML.
+5. MSG91's default Widget SMS template can work before registering your own
+   DLT entity/template, subject to your MSG91 account's live SMS eligibility.
+   Confirm message pricing and provider wallet balance.
 
-## What the customer sees
+## Activate in Railway
 
-- On the **first order from a new browser**, POST /order creates a pending request and sends a six-digit SMS to the customer's mobile.
-- After successful OTP verification, PureFruit trusts that specific browser, mobile number, customer name **and flat** for **90 days**.
-- When a returning customer places an order from that browser with all the same details, the order is confirmed automatically **without another SMS**.
-- New device, changed mobile/name/flat, expired trust, or choosing "Forget saved details on this device" requires a fresh OTP.
-- **Saved customer details from before SMS verification do not count as verified.**
-- The next page shows a six-digit SMS form, expiring after 5 minutes, plus a resend option after 60 seconds; maximum 3 sends per order, 5 OTP verification attempts between sends.
-- SMS verification succeeds only through MSG91's response; the submitted OTP is not saved in the database or rendered in HTML.
-- Only the browser that started the order can submit the code; a shared order URL cannot independently verify.
-- Verified orders become dispatchable. Unverified orders remain held, even if they report payment. Payment is still optional and follows OTP verification.
-- On the staff dashboard, **Prepare now · verified** is the sum of active, verified, undelivered portions. **All requested** and **Awaiting verification · hold** are shown separately; preparation must be based on the verified portion count only, whether paid or unpaid.
-- Repeat orders are still subject to the normal anti-abuse limit (three orders per browser within an hour).
+In **Railway → PureFruit → Variables**, add all three:
 
-## Until MSG91 is configured
+| Variable | Value |
+|---|---|
+| `MSG91_AUTH_KEY` | Private MSG91 account authkey from Server Side Integration |
+| `MSG91_WIDGET_ID` | Widget ID from Client Side Integration |
+| `MSG91_WIDGET_TOKEN_AUTH` | Rotated widget token value from Tokens |
 
-With either provider variable missing, SMS cannot be sent, so **new daily orders remain subject to manual confirmation by phone call** (no WhatsApp confirmation). Staff must only confirm a phone call actually completed; there is no automatic trust. This is an intentional no-outage transition and should not be mistaken for OTP having gone live.
+Do **not** set `MSG91_OTP_TEMPLATE_ID` for the default Widget setup. That variable
+is for the older DLT-template SendOTP API. When all three Widget variables exist,
+Widget mode takes priority for new orders.
 
-Staff cannot manually override a new OTP-required order after MSG91 is configured. Old records that predate OTP retain manual phone verification.
+## Test before relying on it
 
-## Security and operations
+1. Confirm the latest deployment in Railway; use a consenting real Indian mobile.
+2. Open /order in a new browser (with no previous trust). Place one **test**
+   order. Confirm an SMS arrives; order remains pending.
+3. Enter the wrong code: no dispatch. Enter the correct code: the order becomes
+   verified and staff's **Prepare now · verified** tally increases. Payment
+   remains optional.
+4. Order again using the same name, mobile, flat and browser: no further OTP.
+5. Order on another browser, change flat or select **Forget saved details**:
+   SMS OTP is required again.
+6. Try expired codes, too many attempts, SMS delivery failure and provider
+   errors; all should fail closed, never silently confirm an order.
+7. Review MSG91 Widget logs and Railway deployment logs for provider rejection
+   reasons (do not log OTPs or auth credentials).
 
-- Do not email or print OTPs; never store OTP plaintext or MSG91 authkey in source control.
-- Resend is throttled to 60 seconds; per-target and per-browser ordering limits reduce SMS pumping risks. Evaluate a CAPTCHA and provider-side anti-fraud limits if abuse continues.
-- OTP verifies control of a phone number, not a person's identity. If a resident reports misuse, preserve the disputed order and provider delivery records.
-- The application stores provider delivery status and short-lived, pseudonymous order-origin tags, not raw OTP values.
+The website enforces a five-minute acceptance limit even if MSG91's Widget
+provider-level code lifetime is longer (MSG91 currently lists a 15-minute
+minimum Widget expiry). Send cooldown is 60 seconds; max 3 SMS sends per order,
+5 incorrect checks per send.
 
-API references:
-- SendOTP: https://docs.msg91.com/otp/sendotp
-- Verify OTP: https://docs.msg91.com/en/otp/verify-otp
-- DLT information: https://msg91.com/en/help/dlt-registration-in-india/dlt-content-template-faqs
+## Exact verification sequence
+
+1. Flask backend calls `POST /api/v5/widget/sendOtp` using private widget
+   token, mobile with country code, and widget ID. Store only the provider's
+   opaque `reqId` against the **pending** order.
+2. Flask backend calls `POST /api/v5/widget/verifyOtp` with `reqId` and
+   customer's OTP; receives a short-lived JWT access token on success.
+3. Flask backend calls `POST /api/v5/widget/verifyAccessToken` with its
+   private `authkey` and JWT. It requires `type=success` and an EXACT
+   match to the **order's Indian mobile number** before confirming.
+4. Only then store a 90-day, per-browser trust record bound to mobile, name
+   and delivery flat. Changing any of those details or browsers requires a new
+   OTP. Existing saved details from before OTP are *not* trusted.
+5. Staff should prepare only the verified-portion tally. Disputed or pending
+   orders are held. This verifies control of a mobile number, not a person's
+   legal identity.
+
+If any Widget variable is missing, existing manual phone verification is
+retained for new orders, rather than pretending SMS verification is active.
+Previously started orders using old SendOTP retain their original verification
+path when those legacy credentials are still available.
+
+Official provider docs:
+- https://docs.msg91.com/otp-widget
+- https://docs.msg91.com/en/otp-widget/send-otp-1/send-otp
+- https://docs.msg91.com/en/otp-widget/verify-otp
+- https://docs.msg91.com/en/otp-widget/verify-access-token
+- https://msg91.com/help/sendotp/how-to-integrate-the-new-login-with-otp-widget/msg91-otp-widget-subscription-
