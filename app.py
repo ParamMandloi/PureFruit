@@ -31,7 +31,9 @@ app.config.update(
     MAX_CONTENT_LENGTH=16 * 1024,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.getenv("HTTPS_ONLY", "0") == "1",
+    # Railway terminates TLS upstream; browser cookies must still be Secure.
+    SESSION_COOKIE_SECURE=(os.getenv("HTTPS_ONLY", "0") == "1"
+                           or bool(os.getenv("RAILWAY_ENVIRONMENT_NAME"))),
 )
 
 IST = ZoneInfo("Asia/Kolkata")

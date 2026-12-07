@@ -1205,6 +1205,27 @@ class DailyOrdersTest(unittest.TestCase):
         afternoon = self.client.get("/staff?date="+self.service_date+"&slot=afternoon")
         self.assertIn(b"Showing 0 of 0 matching orders", afternoon.data)
 
+    def test_staff_dashboard_security_readiness_never_leaks_keys(self):
+        self.staff_login()
+        page = self.client.get("/staff?date="+self.service_date)
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Order security",page.data)
+        self.assertIn(b"Phone-call verification only",page.data)
+        self.assertNotIn(b"private-test-widget-token",page.data)
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "private-test-authkey",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "private-test-widget-token",
+        }):
+            secure = self.client.get("/staff?date="+self.service_date)
+            self.assertEqual(secure.status_code,200)
+            self.assertIn(b"MSG91 Widget credentials configured",secure.data)
+            self.assertIn(b"successful live OTP test",secure.data)
+            self.assertNotIn(b"private-test-authkey",secure.data)
+            self.assertNotIn(b"private-test-widget-token",secure.data)
+        anonymous=app.test_client().get("/staff?date="+self.service_date)
+        self.assertEqual(anonymous.status_code,302)
+
     def test_customer_history_moved_to_private_page(self):
         self.open_menu()
         self.client.post("/order", data=self.form_fields())

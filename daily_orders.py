@@ -1030,6 +1030,19 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "juice": "Trial Juice" if editor_weekday == 5 else WEEKDAY_MENU[editor_weekday] if editor_weekday < 5 else "Mosambi",
             "trial_flavour": "", "unit_price": 99, "is_open": 0
         }
+        # Operational diagnostics are visible only to authenticated staff.
+        # A provider key being configured does NOT prove an actual SMS arrived.
+        otp_security = {
+            "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
+                     else "Legacy SendOTP configured" if sms_otp_enabled()
+                     else "Phone-call verification only — OTP not configured"),
+            "widget_configured": msg91_widget_enabled(),
+            "secure_cookies": bool(app.config.get("SESSION_COOKIE_SECURE")),
+            "secret_configured": (
+                bool(os.getenv("SECRET_KEY", "").strip())
+                and app.secret_key != "LOCAL_DEVELOPMENT_ONLY_CHANGE_ME"
+            ),
+        }
         return render_template(
             "daily_admin.html", csrf=csrf_token(), menu=menu, juices=JUICES,
             slots=SLOTS, statuses=STATUSES, rows=rows,
@@ -1038,7 +1051,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             slot_filter=slot_filter, state_filter=state_filter,
             page_number=page_number, total_pages=total_pages,
             total_filtered=total_filtered, per_page=per_page,
-            limit=MAX_DAILY_ORDERS, public_url=url_for("daily_order_page", _external=True)
+            limit=MAX_DAILY_ORDERS, otp_security=otp_security,
+            public_url=url_for("daily_order_page", _external=True)
         )
 
     @app.get("/staff/customers")
