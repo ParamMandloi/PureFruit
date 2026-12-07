@@ -109,7 +109,7 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
             <button class="submit" id="submit" type="submit">Place Order</button>
           </div>
         </div>
-        <p class="note">We confirm orders using a call or an incoming WhatsApp message from the registered mobile number before dispatch. Payment is optional at checkout.</p>
+        <p class="note">Confirm your order with a six-digit SMS code sent to your mobile. While SMS OTP setup is pending, staff will verify by phone. Payment remains optional.</p>
       </form>
       {% if customer %}
       <form action="{{ url_for('forget_daily_customer') }}" method="post">
