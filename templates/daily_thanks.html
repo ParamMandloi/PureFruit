@@ -11,12 +11,17 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 .confirmed{font-weight:700;color:#226039;font-size:16px}.report{width:100%;background:#28653b;color:white;font-size:16px;font-weight:700;font-family:inherit;border:0;border-radius:9px;min-height:47px;cursor:pointer;margin-top:16px}
 .copy{background:#e9e9e5;border:0;border-radius:6px;padding:6px 8px;font-size:12px;cursor:pointer}.mobile-pay{border:1px solid #d4e3d6;background:#edf8ef;padding:14px;border-radius:11px;margin:12px 0}.mobile-pay h3{margin:0 0 7px;font-size:15px}.mobile-pay strong{font-size:22px;letter-spacing:.2px}.mobile-pay small{display:block;color:#46604b;margin-top:6px}.mobile-pay button{background:#28653b;color:white;border:0;border-radius:7px;padding:9px 12px;margin-left:8px;font-weight:700;cursor:pointer}.qr-info{font-weight:700;margin:12px 0 0;text-align:center}.instructions{background:#f8f8f6;border:1px solid #e6e6e2;border-radius:10px;padding:12px;margin-top:14px;font-size:13px}.instructions ol{margin:10px 0 6px;padding-left:21px}.instructions li{margin:7px 0}.qr-action{text-align:center;font-size:13px;margin:0 0 12px}.qr-action a{text-decoration:underline;text-underline-offset:3px}.flash{background:#e8f5ea;border:1px solid #cce6d2;border-radius:9px;padding:10px;margin:10px 0}
 
+.otp-box{background:#f4f7fd;border:1px solid #c9d9f0;border-radius:11px;padding:15px;margin:14px 0}
+.otp-box h2{font-size:18px;margin:0 0 8px}
+.otp-box input{font:inherit;font-size:22px;letter-spacing:.18em;padding:10px;width:100%;border:1px solid #bcc9d9;border-radius:8px;margin:8px 0}
+.otp-box button{border:0;border-radius:8px;padding:11px 14px;background:#202b38;color:white;font-weight:700;font-size:14px;cursor:pointer}
+.otp-box .resend{background:transparent;color:#303a49;text-decoration:underline;padding:9px 0}
 .note{font-size:12px;color:#666;margin:15px 0 0}.ok{display:inline-block;background:#eaf6ed;color:#206437;border-radius:12px;padding:4px 10px;font-size:12px;font-weight:700}
 </style></head><body><main><div class="logo">PureFruit</div><section class="card">
 {% if order.customer_verification == 'verified' %}
 <span class="ok">✓ Customer confirmed</span>
 <h1>Your juice is booked!</h1>
-<div class="success"><strong>Delivery confirmed.</strong><br>We have verified your order details. You may pay now or later.</div>
+<div class="success"><strong>Delivery confirmed.</strong><br>Your {{ 'SMS OTP' if order.customer_verified_via == 'sms_otp' else 'phone' }} verification is complete. You may pay now or later.</div>
 {% elif order.customer_verification == 'disputed' %}
 <span class="ok">Order under review</span>
 <h1>Please contact PureFruit</h1>
@@ -24,10 +29,33 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 {% else %}
 <span class="ok">Order request received</span>
 <h1>Please confirm your order</h1>
-<div class="instructions"><strong>Not yet confirmed for delivery.</strong><br>To prevent false orders, please send the reference below from your registered WhatsApp number, or answer our verification call. We will confirm your flat and number of portions before dispatch.
-  <p><a class="pay" href="https://wa.me/918074062979?text={{ ('Please confirm my PureFruit order ' ~ order.order_ref ~ ' for ' ~ order.building_flat ~ ', ' ~ order.portions ~ ' portions.') | urlencode }}" target="_blank" rel="noopener">Confirm via WhatsApp</a></p>
-  <small>Sending this message does not automatically confirm the order; PureFruit staff will check the sender number.</small>
+{% if order.otp_required %}
+<div class="otp-box">
+  <h2>Verify your mobile by SMS</h2>
+  <p class="muted">We sent a six-digit code to the mobile number ending in <strong>{{ order.phone[-4:] }}</strong>. Enter it to confirm your order. Codes expire in five minutes.</p>
+  {% if same_order_browser %}
+    {% if order.otp_send_state == 'sent' %}
+    <form method="post" action="{{ url_for('daily_verify_otp',order_ref=order.order_ref) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <label for="otp">SMS verification code</label>
+      <input type="text" name="otp" id="otp" minlength="6" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" required>
+      <button type="submit">Verify &amp; confirm order</button>
+    </form>
+    {% else %}
+    <p class="muted">The SMS could not be sent or is pending. You can retry below.</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('daily_resend_otp',order_ref=order.order_ref) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button type="submit" class="resend">Resend SMS code (after 60 seconds)</button>
+    </form>
+  {% else %}
+    <p class="muted">Open this page on the same browser used to place the order, or contact PureFruit for assistance.</p>
+  {% endif %}
+  <p class="note">Your order is not dispatched until your number is verified. No WhatsApp confirmation is required.</p>
 </div>
+{% else %}
+<div class="instructions"><strong>Not yet confirmed for delivery.</strong><br>For existing orders or while SMS verification is being configured, PureFruit staff will call your registered mobile number to confirm your order before dispatch.</div>
+{% endif %}
 {% endif %}
 {% with notices = get_flashed_messages(with_categories=true) %}
   {% for category, message in notices %}<p class="flash" role="status">{{ message }}</p>{% endfor %}
@@ -39,6 +67,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 <div class="line"><span>Slot</span><strong>{{ slots.get(order.delivery_slot, order.delivery_slot) }}</strong></div>
 <div class="line"><span>Delivery</span><strong>{{ order.building_flat }}</strong></div>
 <div class="line"><span>Total ({{ order.portions }} × ₹{{ order.unit_price }})</span><strong>₹{{ order.total_price }}</strong></div>
+{% if order.customer_verification == 'verified' or not order.otp_required %}
 <section class="optional" aria-label="Optional payment">
 {% if order.payment_status == 'paid' %}
   <p class="ok">✓ Payment received and verified</p>
@@ -46,7 +75,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   <p class="success"><strong>Payment reported — thank you!</strong><br>Our team will verify the bank credit. Customer confirmation is a separate requirement. Please don't pay twice.</p>
 {% else %}
   <h2 style="font-size:18px;margin:0 0 6px">Optional UPI payment</h2>
-  <p class="note">Payment is optional now. Delivery proceeds only after our team confirms the customer's order by phone or inbound WhatsApp.</p>
+  <p class="note">Payment is optional. Delivery requires verified customer confirmation{{ ' by SMS OTP' if order.otp_required else ' by phone' }}.</p>
   <p class="amount">₹{{ order.total_price }}</p>
   <p class="note">{{ order.portions }} portion(s) × ₹{{ order.unit_price }} per portion = <strong>₹{{ order.total_price }}</strong></p>
   <div class="mobile-pay" aria-label="Recommended payment using mobile number">
@@ -103,4 +132,5 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   copyValue('copy-amount','upi-amount','Copy payment amount');
 })();
 </script>
+{% endif %}
 </section></main></body></html>
