@@ -1211,7 +1211,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
         self.assertIn(b"Phone-call verification only",page.data)
-        self.assertNotIn(b"MSG91_WIDGET_TOKEN_AUTH",page.data)
+        self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
             "MSG91_AUTH_KEY": "private-test-authkey",
             "MSG91_WIDGET_ID": "test-widget",
