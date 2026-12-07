@@ -24,6 +24,15 @@ button.danger{background:#fff0eb;color:#9a271d;border:1px solid #e9bcb3}
 .chip-new{background:#fff0d7;color:#8c5704}.chip-reported{background:#fff0dc;color:#9c5812}
 .chip-paid{background:#e4f5e7;color:#176735}.chip-delivered{background:#e4ebf4;color:#365777}
 .chip-preparing{background:#ebe6fb;color:#614b98}.chip-cancelled{background:#eeeeec;color:#666}
+.chip-unconfirmed{background:#fff0d7;color:#8c4b00}.chip-disputed{background:#ffdddd;color:#922}
+.customer-check{padding:5px 6px;background:#fff8e9;border-radius:6px;margin:3px 0;font-size:11px}
+.customer-check form{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.customer-check .check-label{display:flex;align-items:center;gap:3px;font-size:10px;margin:0}
+.customer-check .check-label input{min-height:0}
+.customer-check select{max-width:118px}.customer-check button{white-space:nowrap}
+.customer-ok{font-size:11px;color:#176735;font-weight:700}
+.security-clues{font-size:10px;color:#777;margin-top:4px}.security-clues summary{font-size:10px}
+.security-clues small{display:block}
 .status-count{color:#666;font-size:11px}
 .summary{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .summary .big{font-size:18px;font-weight:800;color:#222}.summary .metric{padding:6px 10px;border:1px solid #e8e8e4;background:#fafaf8;border-radius:8px}
@@ -42,6 +51,8 @@ input,select{font:inherit;border:1px solid #d5d5d1;border-radius:7px;padding:6px
 .order-table .state-paid td:first-child{border-left-color:#43a865}
 .order-table .state-delivered td:first-child{border-left-color:#7894b9}
 .order-table .state-preparing td:first-child{border-left-color:#9a8acb}
+.order-table .state-unconfirmed td:first-child{border-left-color:#e49a18}
+.order-table .state-disputed td:first-child{border-left-color:#b33}
 .order-table .state-cancelled td:first-child{border-left-color:#b8b8b8}
 .order-table .state-delivered td{background:#f6f8fa}
 .order-table .test-order td{background:#fffaf1}
@@ -84,6 +95,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
 .order-table .state-new{border-left-color:#e9a52b}.order-table .state-reported{border-left-color:#e6a65b}
 .order-table .state-paid{border-left-color:#43a865}.order-table .state-delivered{border-left-color:#7894b9}
 .order-table .state-preparing{border-left-color:#9a8acb}
+.order-table .state-unconfirmed{border-left-color:#e49a18}.order-table .state-disputed{border-left-color:#b33}
 .order-table td{display:block;min-width:0;padding:4px 6px;border:0;background:transparent!important}
 .order-table td:first-child{border:0;border-radius:0;grid-column:1;grid-row:1}
 .order-table td:nth-child(2){grid-column:2;grid-row:1;text-align:right}
@@ -131,9 +143,13 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <div class="metric"><small>Portions</small><span class="big">{{ stats.portions }}</span></div>
     <div class="metric"><small>8–9 AM</small><span class="big">{{ stats.morning }}</span></div>
     <div class="metric"><small>4–5 PM</small><span class="big">{{ stats.afternoon }}</span></div>
-    <div class="metric"><small>Unverified</small><span class="big">{{ stats.unpaid }}</span></div>
+    <div class="metric"><small>Unpaid</small><span class="big">{{ stats.unpaid }}</span></div>
+    <div class="metric"><small>Confirm customer</small><span class="big">{{ stats.unconfirmed }}</span></div>
+    <div class="metric"><small>Disputed</small><span class="big">{{ stats.disputed }}</span></div>
   </div>
   <div class="status-legend" aria-label="Status color key">
+    <span class="status-chip chip-unconfirmed">Needs confirmation {{ status_counts.unconfirmed }}</span>
+    <span class="status-chip chip-disputed">Disputed {{ status_counts.disputed }}</span>
     <span class="status-chip chip-new">New {{ status_counts.new }}</span>
     <span class="status-chip chip-reported">Payment reported {{ status_counts.reported }}</span>
     <span class="status-chip chip-paid">Paid {{ status_counts.paid }}</span>
@@ -150,7 +166,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
       <option value="afternoon" {% if slot_filter=='afternoon' %}selected{% endif %}>4–5 PM</option>
     </select></div>
     <div><label for="state">Show</label><select name="state" id="state">
-      {% for value,label in [('all','All orders'),('new','New'),('reported','Payment reported'),('paid','Paid'),('preparing','Preparing'),('delivered','Delivered'),('test','Test'),('cancelled','Cancelled')] %}
+      {% for value,label in [('all','All orders'),('unconfirmed','Customer not confirmed'),('disputed','Disputed'),('new','New'),('reported','Payment reported'),('paid','Paid'),('preparing','Preparing'),('delivered','Delivered'),('test','Test'),('cancelled','Cancelled')] %}
       <option value="{{ value }}" {% if state_filter==value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select></div>
@@ -176,6 +192,12 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
       <td class="customer-cell">
         <strong>{{ order.name }}</strong><br>{{ order.phone }}
         <br><span class="type-badge {{ order.order_type }}">{{ 'TEST' if order.order_type=='test' else 'ACTUAL' }}</span>
+        {% if order.provenance %}
+        <details class="security-clues"><summary>Origin clues</summary>
+          <small>Device {{ order.provenance.device_tag[:8] }} · Network {{ order.provenance.network_tag[:8] }}</small>
+          <small>Browser {{ order.provenance.agent_tag[:8] }} · Shared network/device codes do not identify a person.</small>
+        </details>
+        {% endif %}
       </td>
       <td class="payment-cell">
         {% if order.payment_status=='paid' %}<span class="status-chip chip-paid">Paid · {{ order.payment_method }}</span>
@@ -194,7 +216,33 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         {% endif %}
       </td>
       <td class="status-cell">
-        <span class="status-chip chip-{{ order.display_state }}">{{ {'new':'New','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
+        <span class="status-chip chip-{{ order.display_state }}">{{ {'unconfirmed':'Verify customer','disputed':'Disputed','new':'New','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
+        {% if order.customer_verification == 'verified' %}
+        <div class="customer-ok">✓ Customer confirmed ({{ 'WhatsApp' if order.customer_verified_via == 'whatsapp_inbound' else 'call' }})</div>
+        {% elif order.customer_verification == 'disputed' %}
+        <div class="customer-check">Do not dispatch — order disputed.</div>
+        {% else %}
+        <div class="customer-check">Verify mobile, building/flat and portions before delivery.
+          {% if view!='archived' and order.status!='cancelled' %}
+          <form method="post" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="action" value="verify">
+            <select name="method" aria-label="Customer confirmation method" required>
+              <option value="phone_call">Phone call</option><option value="whatsapp_inbound">Inbound WhatsApp</option>
+            </select>
+            <label class="check-label"><input name="confirmed" type="checkbox" value="yes" required> Personally confirmed</label>
+            <button type="submit" class="secondary">Confirm</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endif %}
+        {% if view!='archived' and order.status not in ('cancelled','delivered') and order.customer_verification!='disputed' %}
+        <form method="post" class="action-form" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}" onsubmit="return confirm('Mark this order as disputed? Staff will not be able to prepare or deliver it.');">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="action" value="dispute">
+          <button type="submit" class="danger">Flag false order</button>
+        </form>
+        {% endif %}
         {% if view=='archived' %}
           <form class="action-form" method="post" action="{{ url_for('daily_restore_order',order_ref=order.order_ref) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
