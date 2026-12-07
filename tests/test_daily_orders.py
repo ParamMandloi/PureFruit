@@ -33,6 +33,8 @@ class DailyOrdersTest(unittest.TestCase):
         self.delivery_date = next_weekday(app_module.now_ist().date() + timedelta(days=1))
         self.service_date = self.delivery_date.isoformat()
         with app_module.get_db() as con:
+            con.execute("DELETE FROM daily_order_provenance")
+            con.execute("DELETE FROM daily_order_verification_audit")
             con.execute("DELETE FROM daily_orders")
             con.execute("DELETE FROM daily_customer_devices")
             con.execute("DELETE FROM daily_customers")
