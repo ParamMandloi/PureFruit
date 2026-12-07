@@ -132,6 +132,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
   <div class="flex" style="align-items:center;justify-content:space-between;gap:8px">
     <strong>Order security</strong>
     <small class="muted">{{ otp_security.mode }}</small>
+    <small class="muted">OTP diagnostics: {{ otp_security.diagnostics_version }}</small>
     <small class="muted">Secure cookies: {{ 'On' if otp_security.secure_cookies else 'OFF — check HTTPS_ONLY' }}</small>
     <small class="muted">Session secret: {{ 'Set' if otp_security.secret_configured else 'NOT CONFIGURED' }}</small>
   </div>
@@ -240,7 +241,8 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         {% else %}
         <div class="customer-check">{{ 'Awaiting customer SMS OTP; staff cannot bypass verification.' if order.otp_required else 'Verify mobile, building/flat and portions by phone before delivery.' }}
           {% if order.otp_required and order.otp_send_state == 'failed' %}
-          <div style="color:#a03519;font-weight:700">SMS not sent: {{ order.otp_send_error or 'Provider error' }}. Check MSG91 Widget Logs.</div>
+          <div style="color:#a03519;font-weight:700">SMS not sent: {{ order.otp_send_error or 'No detailed error recorded — check the Railway deployment and its outbound API logs' }}.</div>
+          <small>API: {{ 'MSG91 Widget' if order.otp_provider == 'widget' else 'Legacy SendOTP' }} · last attempt: {{ order.otp_last_sent_at or 'not recorded' }} · attempts: {{ order.otp_send_count }}</small>
           {% endif %}
           {% if not order.otp_required and view!='archived' and order.status!='cancelled' %}
           <form method="post" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}">

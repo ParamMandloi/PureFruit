@@ -1069,6 +1069,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         # Operational diagnostics are visible only to authenticated staff.
         # A provider key being configured does NOT prove an actual SMS arrived.
         otp_security = {
+            # Displayed only on the authenticated staff screen to distinguish
+            # a newly deployed diagnostic build from an older Railway worker.
+            "diagnostics_version": "2026-12-07.3",
             "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
                      else "Legacy SendOTP configured" if sms_otp_enabled()
                      else "Phone-call verification only — OTP not configured"),
