@@ -638,7 +638,7 @@ class DailyOrdersTest(unittest.TestCase):
         }):
             ready = self.client.get("/order")
             self.assertIn(b"OTP is needed only the first time", ready.data)
-            self.assertIn(b"no repeat OTP for 90 days", ready.data)
+            self.assertIn(b"won't need OTP for 90 days", ready.data)
 
     def test_sms_otp_input_always_visible_when_requested_and_autofill_progressive(self):
         self.open_menu()
@@ -1295,7 +1295,7 @@ class DailyOrdersTest(unittest.TestCase):
             secure = self.client.get("/staff?date="+self.service_date)
             self.assertEqual(secure.status_code,200)
             self.assertIn(b"MSG91 Widget credentials configured",secure.data)
-            self.assertIn(b"successful live OTP test",secure.data)
+            self.assertIn(b"SMS delivery is not yet proven",secure.data)
             self.assertNotIn(b"private-test-authkey",secure.data)
             self.assertNotIn(b"private-test-widget-token",secure.data)
         anonymous=app.test_client().get("/staff?date="+self.service_date)
