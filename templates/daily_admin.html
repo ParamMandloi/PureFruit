@@ -140,9 +140,11 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
   {% if view!='archived' %}
   <div class="summary" style="margin-top:9px">
     <div class="metric"><small>Actual orders</small><span class="big">{{ stats.orders }}</span> / {{ limit }}</div>
-    <div class="metric"><small>Portions</small><span class="big">{{ stats.portions }}</span></div>
-    <div class="metric"><small>8–9 AM</small><span class="big">{{ stats.morning }}</span></div>
-    <div class="metric"><small>4–5 PM</small><span class="big">{{ stats.afternoon }}</span></div>
+    <div class="metric" style="background:#e8f5ea;border-color:#b9dbc1"><small>Prepare now · verified</small><span class="big">{{ stats.prepare_portions }}</span></div>
+    <div class="metric"><small>All requested</small><span class="big">{{ stats.portions }}</span></div>
+    <div class="metric"><small>Awaiting verification · hold</small><span class="big">{{ stats.pending_portions }}</span></div>
+    <div class="metric"><small>8–9 AM ready</small><span class="big">{{ stats.prepare_morning }}</span></div>
+    <div class="metric"><small>4–5 PM ready</small><span class="big">{{ stats.prepare_afternoon }}</span></div>
     <div class="metric"><small>Unpaid</small><span class="big">{{ stats.unpaid }}</span></div>
     <div class="metric"><small>Confirm customer</small><span class="big">{{ stats.unconfirmed }}</span></div>
     <div class="metric"><small>Disputed</small><span class="big">{{ stats.disputed }}</span></div>
@@ -218,7 +220,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
       <td class="status-cell">
         <span class="status-chip chip-{{ order.display_state }}">{{ {'unconfirmed':'Verify customer','disputed':'Disputed','new':'New','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
         {% if order.customer_verification == 'verified' %}
-        <div class="customer-ok">✓ Customer confirmed ({{ 'SMS OTP' if order.customer_verified_via == 'sms_otp' else 'call' }})</div>
+        <div class="customer-ok">✓ Customer confirmed ({{ 'SMS OTP' if order.customer_verified_via == 'sms_otp' else 'Trusted browser' if order.customer_verified_via == 'trusted_device' else 'Call' }})</div>
         {% elif order.customer_verification == 'disputed' %}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
@@ -292,7 +294,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     {% endif %}
   </nav>
   {% endif %}
-  <p class="hint">Payment reported is not bank-verified. A delivery is confirmed even when unpaid. Paid orders are protected from test deletion.</p>
+  <p class="hint">Prepare now counts only verified, active, undelivered orders; do not make juice for unverified or disputed requests. Payment remains separate: a verified unpaid order may be delivered. Paid orders are protected from test deletion.</p>
 </section>
 <details class="box menu-box" id="menu-settings" {% if request.args.get('edit_date') %}open{% endif %}>
   <summary>Menu settings · choose the next fruit / open or close orders</summary>
