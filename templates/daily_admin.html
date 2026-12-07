@@ -239,6 +239,9 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
         <div class="customer-check">{{ 'Awaiting customer SMS OTP; staff cannot bypass verification.' if order.otp_required else 'Verify mobile, building/flat and portions by phone before delivery.' }}
+          {% if order.otp_required and order.otp_send_state == 'failed' %}
+          <div style="color:#a03519;font-weight:700">SMS not sent: {{ order.otp_send_error or 'Provider error' }}. Check MSG91 Widget Logs.</div>
+          {% endif %}
           {% if not order.otp_required and view!='archived' and order.status!='cancelled' %}
           <form method="post" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
