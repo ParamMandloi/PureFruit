@@ -24,17 +24,20 @@ order and include its portions in **Prepare now · verified**.
 
 ## Activate in Railway
 
-In **Railway → PureFruit → Variables**, add all three:
+In **Railway → PureFruit → Variables**, add the two server-side settings below:
 
 | Variable | Value |
 |---|---|
 | `MSG91_AUTH_KEY` | Private MSG91 account authkey from Server Side Integration |
 | `MSG91_WIDGET_ID` | Widget ID from Client Side Integration |
-| `MSG91_WIDGET_TOKEN_AUTH` | Rotated widget token value from Tokens |
+| `MSG91_WIDGET_TOKEN_AUTH` | Optional for this Flask server-side flow; used only by MSG91's client-side SDK, not sent by PureFruit |
 
 Do **not** set `MSG91_OTP_TEMPLATE_ID` for the default Widget setup. That variable
-is for the older DLT-template SendOTP API. When all three Widget variables exist,
-Widget mode takes priority for new orders.
+is for the older DLT-template SendOTP API. When `MSG91_AUTH_KEY` and
+`MSG91_WIDGET_ID` are configured, Widget mode takes priority for new orders.
+The server now authenticates sendOtp and verifyOtp with the private account
+`authkey` request header; it does not depend on the separate client widget
+token, so rotated widget tokens cannot break this backend flow.
 
 ## Important: MSG91 Widget default CAPTCHA blocks backend REST OTP
 
@@ -104,8 +107,8 @@ minimum Widget expiry). Send cooldown is 60 seconds; max 3 SMS sends per order,
 
 ## Exact verification sequence
 
-1. Flask backend calls `POST /api/v5/widget/sendOtp` using private widget
-   token, mobile with country code, and widget ID. Store only the provider's
+1. Flask backend calls `POST /api/v5/widget/sendOtp` using the private MSG91
+   account authkey in the request header, mobile with country code, and widget ID. Store only the provider's
    opaque `reqId` against the **pending** order.
 2. Flask backend calls `POST /api/v5/widget/verifyOtp` with `reqId` and
    customer's OTP; receives a short-lived JWT access token on success.
