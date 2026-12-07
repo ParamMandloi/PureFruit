@@ -5,13 +5,15 @@ This feature owns separate tables. Historical subscription records are not touch
 import hashlib
 import hmac
 import io
+import os
 import re
 import secrets
 import sqlite3
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from urllib.parse import urlencode
 
 import qrcode
+import requests
 from flask import abort, flash, redirect, render_template, request, session, url_for, send_file
 
 from telegram_alerts import send_daily_order_alert, send_daily_payment_report
@@ -27,10 +29,42 @@ JUICES = {
 WEEKDAY_MENU = ("Mosambi", "ABC", "Pineapple", "Orange", "ABC")
 SLOTS = {"morning": "8–9 AM", "afternoon": "4–5 PM"}
 STATUSES = ("new", "preparing", "delivered", "cancelled")
-VERIFICATION_METHODS = {"phone_call": "Phone call", "whatsapp_inbound": "Inbound WhatsApp"}
+VERIFICATION_METHODS = {"phone_call": "Phone call"}
 MAX_DAILY_ORDERS = 1000
 COOKIE_NAME = "purefruit_daily_device"
 COOKIE_AGE = 180 * 24 * 3600
+OTP_EXPIRY_MINUTES = 5
+OTP_RESEND_SECONDS = 60
+OTP_MAX_SENDS = 3
+OTP_MAX_ATTEMPTS = 5
+
+
+def sms_otp_enabled():
+    """Only enable automatic SMS verification when provider setup is complete."""
+    return bool(os.getenv("MSG91_AUTH_KEY", "").strip()
+                and os.getenv("MSG91_OTP_TEMPLATE_ID", "").strip())
+
+
+def msg91_otp_api(endpoint, mobile, code=None):
+    """Server-side provider call. Never expose auth key or OTP in client code."""
+    if not sms_otp_enabled():
+        return False
+    headers = {"authkey": os.environ["MSG91_AUTH_KEY"].strip()}
+    url = "https://control.msg91.com/api/v5/otp" + endpoint
+    try:
+        if code is None:
+            response = requests.post(url, headers={**headers, "content-type": "application/json"},
+                params={"template_id": os.environ["MSG91_OTP_TEMPLATE_ID"].strip(),
+                        "mobile": "91" + mobile, "otp_length": "6",
+                        "otp_expiry": str(OTP_EXPIRY_MINUTES)}, json={}, timeout=8)
+        else:
+            response = requests.get(url, headers=headers,
+                params={"mobile": "91" + mobile, "otp": code}, timeout=8)
+        if response.status_code != 200:
+            return False
+        return response.json().get("type") == "success"
+    except (requests.RequestException, ValueError, KeyError):
+        return False
 
 
 def build_order_qr_uri(payee_address, payee_name, order):
@@ -159,6 +193,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ("customer_verified_at", "TEXT"),
             ("customer_verified_via", "TEXT"),
             ("customer_disputed_at", "TEXT"),
+            ("otp_required", "INTEGER NOT NULL DEFAULT 0"),
+            ("otp_last_sent_at", "TEXT"),
+            ("otp_send_state", "TEXT NOT NULL DEFAULT 'not_sent'"),
+            ("otp_send_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("otp_attempts", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in columns:
                 con.execute(f"ALTER TABLE daily_orders ADD COLUMN {col} {specification}")
@@ -211,6 +250,95 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         # Restrict cleanup to the exact four references in the user's screenshot.
         # A row remains untouched if staff has verified payment since then.
         retire_screenshot_test_orders(con, now_ist().isoformat(timespec="seconds"))
+
+    def same_order_browser(order_ref):
+        """OTP verification is only allowed from the browser that initiated it."""
+        raw = request.cookies.get(COOKIE_NAME, "")
+        if not re.fullmatch(r"[0-9a-f]{64}", raw):
+            return False
+        tag = hashlib.sha256(raw.encode("ascii")).hexdigest()[:16]
+        with get_db() as con:
+            found = con.execute(
+                "SELECT device_tag FROM daily_order_provenance WHERE order_ref=?",
+                (order_ref,)).fetchone()
+        return bool(found and hmac.compare_digest(found["device_tag"], tag))
+
+    def send_sms_otp(order_ref):
+        """Bounded provider send; update before network I/O to avoid resend races."""
+        if not sms_otp_enabled() or not same_order_browser(order_ref):
+            return False
+        now = now_ist()
+        stamp = now.isoformat(timespec="seconds")
+        cutoff = (now - timedelta(hours=1)).isoformat(timespec="seconds")
+        with get_db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT * FROM daily_orders WHERE order_ref=? AND deleted_at IS NULL",
+                (order_ref,)).fetchone()
+            if not row or not row["otp_required"] or row["customer_verification"] != "pending" or row["status"] == "cancelled":
+                return False
+            if row["otp_send_count"] >= OTP_MAX_SENDS:
+                return False
+            if row["otp_last_sent_at"]:
+                last = datetime.fromisoformat(row["otp_last_sent_at"])
+                if (now - last).total_seconds() < OTP_RESEND_SECONDS:
+                    return False
+            # Limit requests to the same target phone even across different browsers.
+            phone_sent = con.execute(
+                """SELECT COUNT(*) FROM daily_orders WHERE phone=?
+                   AND otp_required=1 AND otp_last_sent_at>=?""",
+                (row["phone"], cutoff)).fetchone()[0]
+            if phone_sent >= OTP_MAX_SENDS and not row["otp_last_sent_at"]:
+                return False
+            con.execute(
+                """UPDATE daily_orders SET otp_last_sent_at=?,otp_send_count=otp_send_count+1,
+                   otp_attempts=0,otp_send_state='sending' WHERE order_ref=?""",
+                (stamp, order_ref))
+            phone = row["phone"]
+        delivered = msg91_otp_api("", phone)
+        with get_db() as con:
+            con.execute(
+                """UPDATE daily_orders SET otp_send_state=? WHERE order_ref=?
+                   AND otp_last_sent_at=? AND otp_send_state='sending'""",
+                ("sent" if delivered else "failed", order_ref, stamp))
+        return delivered
+
+    def send_sms_otp_for_new_order(order_ref, raw_device):
+        """First SMS uses the freshly set cookie token, not user-controlled input."""
+        with get_db() as con:
+            match = con.execute(
+                """SELECT p.device_tag, o.otp_required FROM daily_order_provenance p
+                   JOIN daily_orders o ON o.order_ref=p.order_ref
+                   WHERE p.order_ref=?""", (order_ref,)).fetchone()
+        fingerprint = hashlib.sha256(raw_device.encode("ascii")).hexdigest()[:16]
+        if match and match["otp_required"] and hmac.compare_digest(match["device_tag"], fingerprint):
+            # The device cookie is sent by browser on the next request; reserve
+            # the send using a request-local cookie override only here.
+            return send_sms_otp_new(order_ref)
+        return False
+
+    def send_sms_otp_new(order_ref):
+        """One-time initial send, with the same database protections as resend."""
+        if not sms_otp_enabled():
+            return False
+        now = now_ist()
+        stamp = now.isoformat(timespec="seconds")
+        with get_db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                """SELECT * FROM daily_orders WHERE order_ref=? AND otp_required=1
+                   AND otp_last_sent_at IS NULL AND customer_verification='pending'""",
+                (order_ref,)).fetchone()
+            if not row:
+                return False
+            con.execute("""UPDATE daily_orders SET otp_last_sent_at=?,otp_send_count=1,
+                otp_send_state='sending' WHERE order_ref=?""", (stamp, order_ref))
+        delivered = msg91_otp_api("", row["phone"])
+        with get_db() as con:
+            con.execute("""UPDATE daily_orders SET otp_send_state=?
+                WHERE order_ref=? AND otp_last_sent_at=? AND otp_send_state='sending'""",
+                ("sent" if delivered else "failed", order_ref, stamp))
+        return delivered
 
     def origin_tag(kind, value):
         """Pseudonymous correlation aid, not proof of a person's identity."""
@@ -384,6 +512,14 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 # A repeated browser cannot rapidly submit orders for many
                 # unrelated residents; no device trust or identity is implied.
                 recent_cutoff = (now_ist() - timedelta(hours=1)).isoformat(timespec="seconds")
+                if sms_otp_enabled():
+                    recent_phone = con.execute(
+                        """SELECT COUNT(*) FROM daily_orders
+                           WHERE phone=? AND otp_required=1 AND created_at>=?
+                             AND deleted_at IS NULL""",
+                        (phone, recent_cutoff)).fetchone()[0]
+                    if recent_phone >= 3:
+                        return render_form("Too many recent requests for this mobile. Please contact PureFruit.", 429)
                 recent_orders = con.execute(
                     """SELECT COUNT(*) FROM daily_order_provenance p
                        JOIN daily_orders o ON o.order_ref=p.order_ref
@@ -415,15 +551,16 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "building_flat": location, "name": name, "phone": phone,
                     "customer_id": customer_id, "updated_at": stamp,
                     "customer_verification": "pending",
+                    "otp_required": int(sms_otp_enabled()),
                 }
                 con.execute("""INSERT INTO daily_orders (
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
                     total_price, delivery_slot, building_flat, name, phone, customer_id,
-                    updated_at, customer_verification
+                    updated_at, customer_verification, otp_required
                 ) VALUES (
                     :order_ref, :nonce, :created_at, :service_date, :juice, :portions, :unit_price,
                     :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id,
-                    :updated_at, :customer_verification
+                    :updated_at, :customer_verification, :otp_required
                 )""", order)
                 con.execute("""INSERT INTO daily_order_provenance
                     (order_ref, created_at, device_tag, network_tag, agent_tag)
@@ -449,6 +586,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             COOKIE_NAME, raw_device, max_age=COOKIE_AGE, secure=app.config["SESSION_COOKIE_SECURE"],
             httponly=True, samesite="Lax", path="/"
         )
+        # Cookie is present only on the next request. Send after the request
+        # has created the order; first send uses the trusted new device token.
+        if order.get("otp_required"):
+            send_sms_otp_for_new_order(ref, raw_device)
         return response
 
     def choices_for_time(scheduled):
@@ -484,9 +625,69 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "daily_thanks.html", order=order, slots=SLOTS,
             csrf=csrf_token(), payment_address=upi_payee_address,
             pay_mobile_number="9619140077",
+            same_order_browser=same_order_browser(order_ref),
         ))
         response.headers["Cache-Control"] = "private, no-store"
         return response
+
+    @app.post("/daily/thanks/<order_ref>/resend-otp")
+    def daily_resend_otp(order_ref):
+        require_csrf()
+        order = order_by_ref(order_ref)
+        if not order or not order["otp_required"] or not same_order_browser(order_ref):
+            abort(403)
+        sent = send_sms_otp(order_ref)
+        flash("Verification code sent." if sent else
+              "Unable to send a code yet. Try again after 60 seconds or contact PureFruit.",
+              "success" if sent else "error")
+        return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
+
+    @app.post("/daily/thanks/<order_ref>/verify-otp")
+    def daily_verify_otp(order_ref):
+        require_csrf()
+        order = order_by_ref(order_ref)
+        if not order or not order["otp_required"] or not same_order_browser(order_ref):
+            abort(403)
+        if order["status"] == "cancelled" or order["customer_verification"] == "disputed":
+            abort(409)
+        if order["customer_verification"] == "verified":
+            return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
+        code = request.form.get("otp", "").strip()
+        if not re.fullmatch(r"[0-9]{6}", code):
+            flash("Enter the six-digit SMS code.", "error")
+            return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
+        now = now_ist()
+        with get_db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            live = con.execute("SELECT * FROM daily_orders WHERE order_ref=?",
+                               (order_ref,)).fetchone()
+            if not live or live["otp_send_state"] != "sent" or not live["otp_last_sent_at"]:
+                abort(409, description="Request an SMS code first.")
+            if (now - datetime.fromisoformat(live["otp_last_sent_at"])).total_seconds() > 60 * OTP_EXPIRY_MINUTES:
+                abort(410, description="SMS code expired. Request a new one.")
+            if live["otp_attempts"] >= OTP_MAX_ATTEMPTS:
+                abort(429, description="Too many incorrect codes. Request a new one.")
+            con.execute("UPDATE daily_orders SET otp_attempts=otp_attempts+1 WHERE order_ref=?", (order_ref,))
+        if not msg91_otp_api("/verify", order["phone"], code):
+            flash("Incorrect or expired code. Check your SMS and try again.", "error")
+            return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
+        stamp = now_ist().isoformat(timespec="seconds")
+        with get_db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            live = con.execute("SELECT * FROM daily_orders WHERE order_ref=?",
+                               (order_ref,)).fetchone()
+            if (not live or live["customer_verification"] != "pending"
+                    or live["status"] == "cancelled" or live["otp_attempts"] > OTP_MAX_ATTEMPTS):
+                abort(409)
+            con.execute("""UPDATE daily_orders
+                SET customer_verification='verified',customer_verified_at=?,
+                    customer_verified_via='sms_otp',updated_at=?
+                WHERE order_ref=?""", (stamp, stamp, order_ref))
+            con.execute("""INSERT INTO daily_order_verification_audit
+                (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
+                (order_ref, stamp, "verify", "sms_otp"))
+        flash("Mobile verified. Your PureFruit order is now confirmed.", "success")
+        return redirect(url_for("daily_confirmation", order_ref=order_ref), code=303)
 
     @app.post("/daily/thanks/<order_ref>/payment-made")
     def daily_report_payment(order_ref):
@@ -736,7 +937,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if action == "verify" and (
             method not in VERIFICATION_METHODS or request.form.get("confirmed") != "yes"
         ):
-            abort(400, description="Verify through an actual call or inbound WhatsApp reply.")
+            abort(400, description="Verify through an actual phone call.")
         stamp = now_ist().isoformat(timespec="seconds")
         with get_db() as con:
             con.execute("BEGIN IMMEDIATE")
@@ -747,6 +948,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 abort(404)
             if existing["status"] == "cancelled" and action == "verify":
                 abort(409, description="Cancelled orders cannot be verified for delivery.")
+            if action == "verify" and existing["otp_required"]:
+                abort(409, description="SMS OTP is required for this order. Staff cannot bypass it.")
             if action == "dispute":
                 con.execute("""UPDATE daily_orders SET customer_verification='disputed',
                     customer_disputed_at=?,customer_verified_at=NULL,customer_verified_via=NULL,
@@ -778,7 +981,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             if not existing:
                 abort(404)
             if new_status in ("preparing", "delivered") and existing["customer_verification"] != "verified":
-                abort(409, description="Confirm the customer by phone or inbound WhatsApp before dispatch.")
+                abort(409, description="Confirm the customer by SMS OTP (or phone for older orders) before dispatch.")
             cur = con.execute(
                 """UPDATE daily_orders SET status=?,updated_at=? WHERE order_ref=?
                    AND deleted_at IS NULL""",

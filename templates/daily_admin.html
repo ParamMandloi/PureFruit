@@ -218,17 +218,17 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
       <td class="status-cell">
         <span class="status-chip chip-{{ order.display_state }}">{{ {'unconfirmed':'Verify customer','disputed':'Disputed','new':'New','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
         {% if order.customer_verification == 'verified' %}
-        <div class="customer-ok">✓ Customer confirmed ({{ 'WhatsApp' if order.customer_verified_via == 'whatsapp_inbound' else 'call' }})</div>
+        <div class="customer-ok">✓ Customer confirmed ({{ 'SMS OTP' if order.customer_verified_via == 'sms_otp' else 'call' }})</div>
         {% elif order.customer_verification == 'disputed' %}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
-        <div class="customer-check">Verify mobile, building/flat and portions before delivery.
-          {% if view!='archived' and order.status!='cancelled' %}
+        <div class="customer-check">{{ 'Awaiting customer SMS OTP; staff cannot bypass verification.' if order.otp_required else 'Verify mobile, building/flat and portions by phone before delivery.' }}
+          {% if not order.otp_required and view!='archived' and order.status!='cancelled' %}
           <form method="post" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
             <input type="hidden" name="action" value="verify">
             <select name="method" aria-label="Customer confirmation method" required>
-              <option value="phone_call">Phone call</option><option value="whatsapp_inbound">Inbound WhatsApp</option>
+              <option value="phone_call">Phone call</option>
             </select>
             <label class="check-label"><input name="confirmed" type="checkbox" value="yes" required> Personally confirmed</label>
             <button type="submit" class="secondary">Confirm</button>
