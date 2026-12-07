@@ -17,11 +17,17 @@ SMS OTP uses MSG91's SendOTP and VerifyOTP APIs. It replaces WhatsApp-based conf
 
 ## What the customer sees
 
-- POST /order saves a **pending**, non-dispatchable daily request and sends a six-digit SMS to the number the customer entered.
+- On the **first order from a new browser**, POST /order creates a pending request and sends a six-digit SMS to the customer's mobile.
+- After successful OTP verification, PureFruit trusts that specific browser, mobile number, customer name **and flat** for **90 days**.
+- When a returning customer places an order from that browser with all the same details, the order is confirmed automatically **without another SMS**.
+- New device, changed mobile/name/flat, expired trust, or choosing "Forget saved details on this device" requires a fresh OTP.
+- **Saved customer details from before SMS verification do not count as verified.**
 - The next page shows a six-digit SMS form, expiring after 5 minutes, plus a resend option after 60 seconds; maximum 3 sends per order, 5 OTP verification attempts between sends.
 - SMS verification succeeds only through MSG91's response; the submitted OTP is not saved in the database or rendered in HTML.
 - Only the browser that started the order can submit the code; a shared order URL cannot independently verify.
 - Verified orders become dispatchable. Unverified orders remain held, even if they report payment. Payment is still optional and follows OTP verification.
+- On the staff dashboard, **Prepare now · verified** is the sum of active, verified, undelivered portions. **All requested** and **Awaiting verification · hold** are shown separately; preparation must be based on the verified portion count only, whether paid or unpaid.
+- Repeat orders are still subject to the normal anti-abuse limit (three orders per browser within an hour).
 
 ## Until MSG91 is configured
 
