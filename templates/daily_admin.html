@@ -182,7 +182,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
       <td class="slot-cell">
         <span class="big-slot">{{ slots[order.delivery_slot] }}</span>
         <span class="flat-name">{{ order.building_flat }}</span>
-        <small>{{ order.order_ref }} · {{ order.service_date }}</small>
+        <small>{{ order.order_ref }} · {{ order.service_date }} · Placed {{ order.created_at[11:16] }} IST</small>
       </td>
       <td class="portion-cell">
         <span class="big-portions">{{ order.portions }}</span><span class="portions-label">PORTIONS</span>
