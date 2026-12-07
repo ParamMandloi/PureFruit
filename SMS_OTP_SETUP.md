@@ -63,9 +63,14 @@ unexplained error: verify the exact failed attempt in provider logs first.
   It is shown even when an SMS send fails, but verification stays disabled
   until MSG91 accepts an SMS send request. The order remains unconfirmed.
 - Staff's private dashboard shows "SMS send failures" and safe error categories,
-  such as "Widget ID rejected" or "Widget token or authentication rejected";
-  no MSG91 account keys, OTPs, mobile numbers or raw provider error bodies
-  are shown in the diagnostics.
+  including "Widget ID rejected", authkey rejections, and SMS service issues.
+  For unknown MSG91 application-level rejections, it shows the provider's reason
+  only when every word belongs to a fixed safe vocabulary and the message has
+  no digits or special identifiers; otherwise it shows a safe response type
+  and message length. It never stores raw provider response bodies, customer
+  mobile numbers, account keys, OTPs or opaque request IDs in diagnostics.
+  After deploying version 2026-12-07.5-msg91-errors, the customer can use
+  a remaining resend attempt on the same order for more detailed diagnostics.
 - An accepted MSG91 request is not proof of SMS delivery. To diagnose a missing
   SMS, check **MSG91 → OTP Widget/SDK → Widget Logs** for the order time.
   Confirm India SMS is selected, the widget ID and token are correct and
