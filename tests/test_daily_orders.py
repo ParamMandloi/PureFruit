@@ -646,7 +646,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-07.3",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-07.4-authkey",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -781,7 +781,9 @@ class DailyOrdersTest(unittest.TestCase):
             send = api.call_args_list[0]
             self.assertTrue(send.args[0].endswith("/widget/sendOtp"))
             self.assertEqual(send.kwargs["json"]["identifier"],"919876543210")
-            self.assertEqual(send.kwargs["json"]["tokenAuth"], "test-widget-token")
+            self.assertEqual(send.kwargs["headers"]["authkey"], "test-account-authkey")
+            self.assertNotIn("tokenAuth", send.kwargs["json"])
+            self.assertNotIn("tokenAuth", send.kwargs["headers"])
             self.assertNotIn(b"test-widget-token", self.client.get(placed.headers["Location"]).data)
             with self.client.session_transaction() as sess:
                 csrf = sess["csrf_token"]
@@ -792,6 +794,8 @@ class DailyOrdersTest(unittest.TestCase):
             verify = api.call_args_list[1]
             self.assertTrue(verify.args[0].endswith("/widget/verifyOtp"))
             self.assertEqual(verify.kwargs["json"]["reqId"],"abc12345fedcba98")
+            self.assertEqual(verify.kwargs["headers"]["authkey"],"test-account-authkey")
+            self.assertNotIn("tokenAuth",verify.kwargs["json"])
             token_check = api.call_args_list[2]
             self.assertTrue(token_check.args[0].endswith("/widget/verifyAccessToken"))
             self.assertEqual(token_check.kwargs["headers"]["authkey"], "test-account-authkey")
@@ -810,6 +814,57 @@ class DailyOrdersTest(unittest.TestCase):
                 trusted = con.execute("SELECT customer_verification,otp_required FROM daily_orders "
                     "WHERE order_ref=?", (ref2,)).fetchone()
             self.assertEqual(tuple(trusted), ("verified",0))
+
+
+    def test_widget_server_authkey_works_without_client_widget_token(self):
+        self.open_menu()
+        config = {
+            "MSG91_AUTH_KEY": "server-auth-key",
+            "MSG91_WIDGET_ID": "widget-id",
+            "MSG91_WIDGET_TOKEN_AUTH": "",
+        }
+        with patch.dict(os.environ, config), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code=200
+            api.return_value.json.return_value={
+                "type":"success","message":"abcdef1234567890"
+            }
+            self.assertIn(b"OTP is needed only the first time",self.client.get("/order").data)
+            placed=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            self.assertEqual(api.call_count,1)
+            kwargs=api.call_args.kwargs
+            self.assertEqual(kwargs["headers"]["authkey"],"server-auth-key")
+            self.assertNotIn("tokenAuth",kwargs["json"])
+            order_ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                order=con.execute("SELECT otp_provider,otp_send_state FROM daily_orders WHERE order_ref=?",
+                                  (order_ref,)).fetchone()
+                self.assertEqual(tuple(order),("widget","sent"))
+
+    def test_provider_numeric_error_code_is_safe_staff_diagnostic(self):
+        self.open_menu()
+        config={
+            "MSG91_AUTH_KEY":"test-auth-key",
+            "MSG91_WIDGET_ID":"test-widget-id",
+            "MSG91_WIDGET_TOKEN_AUTH":"",
+        }
+        with patch.dict(os.environ,config),patch("daily_orders.requests.post") as api:
+            api.return_value.status_code=200
+            api.return_value.json.return_value={
+                "type":"error","code":201,
+                "message":"An unspecified rejection that should not be shown to staff",
+            }
+            placed=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                o=con.execute("SELECT otp_send_error FROM daily_orders WHERE order_ref=?",(ref,)).fetchone()
+                self.assertEqual(o["otp_send_error"],"Provider rejected SMS request (code 201)")
+            self.staff_login()
+            page=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"code 201",page.data)
+            self.assertNotIn(b"An unspecified rejection",page.data)
+            self.assertNotIn(b"test-auth-key",page.data)
 
     def test_msg91_widget_rejects_valid_otp_for_someone_elses_number(self):
         self.open_menu()
@@ -1335,7 +1390,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-07.3",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-07.4-authkey",page.data)
         self.assertIn(b"Phone-call verification only",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {

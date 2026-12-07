@@ -137,7 +137,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <small class="muted">Session secret: {{ 'Set' if otp_security.secret_configured else 'NOT CONFIGURED' }}</small>
   </div>
   {% if not otp_security.widget_configured %}
-  <p class="hint" style="margin:4px 0 0">To enable SMS verification, set MSG91_AUTH_KEY, MSG91_WIDGET_ID and MSG91_WIDGET_TOKEN_AUTH in Railway. Do not make juice for unverified orders.</p>
+  <p class="hint" style="margin:4px 0 0">To enable server-side SMS verification, set MSG91_AUTH_KEY and MSG91_WIDGET_ID in Railway. The separate widget client token is not needed for this backend connection. Do not make juice for unverified orders.</p>
   {% else %}
   <p class="hint" style="margin:4px 0 0">Widget credentials are present, but SMS delivery is not yet proven. Check MSG91 → OTP Widget/SDK → Logs for rejected SMS attempts. Only prepare verified portions.</p>
   {% endif %}

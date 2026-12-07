@@ -41,10 +41,13 @@ TRUST_DAYS = 90
 
 
 def msg91_widget_enabled():
-    """Widget configuration; all three provider values are required."""
+    """Secure server-side MSG91 Widget requires only an authkey and Widget ID.
+
+    The separate client-side widget token is optional and is not transmitted
+    when calling the Widget endpoints through Flask's private backend.
+    """
     return bool(os.getenv("MSG91_AUTH_KEY", "").strip()
-                and os.getenv("MSG91_WIDGET_ID", "").strip()
-                and os.getenv("MSG91_WIDGET_TOKEN_AUTH", "").strip())
+                and os.getenv("MSG91_WIDGET_ID", "").strip())
 
 
 def sms_otp_enabled():
@@ -62,11 +65,14 @@ def msg91_widget_send(mobile):
     if not msg91_widget_enabled():
         return None, "Widget credentials missing"
     try:
+        # The Widget API supports either a private server-side "authkey"
+        # header or a client widget "tokenAuth" field. Use the private authkey
+        # here to avoid widget-token activation or rotation mismatches.
         response = requests.post("https://api.msg91.com/api/v5/widget/sendOtp",
-            headers={"content-type": "application/json"},
+            headers={"content-type": "application/json",
+                     "authkey": os.environ["MSG91_AUTH_KEY"].strip()},
             json={"widgetId": os.environ["MSG91_WIDGET_ID"].strip(),
-                  "identifier": "91" + mobile,
-                  "tokenAuth": os.environ["MSG91_WIDGET_TOKEN_AUTH"].strip()},
+                  "identifier": "91" + mobile},
             timeout=8)
         if response.status_code != 200:
             return None, "Provider HTTP " + str(int(response.status_code))
@@ -89,14 +95,27 @@ def msg91_widget_send(mobile):
             return None, "Insufficient MSG91 SMS credits or wallet balance"
         if "widget" in message and ("invalid" in message or "not found" in message):
             return None, "Widget ID rejected"
-        if "auth" in message or "token" in message:
-            return None, "Widget token or authentication rejected"
+        if "auth" in message or "token" in message or "credential" in message:
+            return None, "MSG91 server auth key rejected"
         if "invalid" in message and ("mobile" in message or "number" in message):
             return None, "Mobile number rejected"
-        if "limit" in message or "exceeded" in message:
-            return None, "Provider rate limit"
-        if "country" in message or "restricted" in message:
+        if "limit" in message or "exceeded" in message or "quota" in message:
+            return None, "Provider rate limit or quota reached"
+        if "country" in message or "restricted" in message or "region" in message:
             return None, "Widget country restriction"
+        if "user not found" in message or "account not found" in message:
+            return None, "MSG91 account or user not found"
+        if ("subscription" in message or "plan" in message
+                or "service not" in message or "inactive" in message):
+            return None, "MSG91 Widget subscription or SMS service inactive"
+        if "sender" in message or "template" in message or "dl t" in message or "dlt" in message:
+            return None, "MSG91 sender or SMS template configuration rejected"
+        # MSG91 may return an HTTP 200 response with type=error. The
+        # provider-specific numeric code is safe to surface to staff, unlike
+        # its free-form message (which might include phone or auth details).
+        raw_code = str(payload.get("code") or "").strip()
+        if re.fullmatch(r"[0-9]{1,5}", raw_code):
+            return None, "Provider rejected SMS request (code " + raw_code + ")"
         return None, "Provider rejected SMS request"
     except requests.Timeout:
         return None, "Provider timeout"
@@ -113,10 +132,10 @@ def msg91_widget_verify(mobile, request_id, otp):
         return False
     try:
         first = requests.post("https://api.msg91.com/api/v5/widget/verifyOtp",
-            headers={"content-type": "application/json"},
+            headers={"content-type": "application/json",
+                     "authkey": os.environ["MSG91_AUTH_KEY"].strip()},
             json={"widgetId": os.environ["MSG91_WIDGET_ID"].strip(),
-                  "reqId": request_id, "otp": otp,
-                  "tokenAuth": os.environ["MSG91_WIDGET_TOKEN_AUTH"].strip()},
+                  "reqId": request_id, "otp": otp},
             timeout=8)
         if first.status_code != 200:
             return False
@@ -1071,7 +1090,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-07.3",
+            "diagnostics_version": "2026-12-07.4-authkey",
             "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
                      else "Legacy SendOTP configured" if sms_otp_enabled()
                      else "Phone-call verification only — OTP not configured"),
