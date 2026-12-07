@@ -16,6 +16,14 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 .otp-box input{font:inherit;font-size:22px;letter-spacing:.18em;padding:10px;width:100%;border:1px solid #bcc9d9;border-radius:8px;margin:8px 0}
 .otp-box button{border:0;border-radius:8px;padding:11px 14px;background:#202b38;color:white;font-weight:700;font-size:14px;cursor:pointer}
 .otp-box .resend{background:transparent;color:#303a49;text-decoration:underline;padding:9px 0}
+.otp-box .notice{padding:9px 11px;border-radius:7px;margin:8px 0 11px;font-size:13px}
+.otp-box .notice.sent{background:#e5f2e8;color:#245c38}
+.otp-box .notice.failed{background:#fff1e8;color:#81411b}
+.otp-box .note-strong{font-size:13px;font-weight:700;margin:9px 0}
+.otp-box .otp-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.otp-box .otp-actions button{flex:1}
+.otp-box input:disabled{opacity:.6}
+.otp-box .otp-help{font-size:12px;color:#4e5f73;margin-top:8px}
 .note{font-size:12px;color:#666;margin:15px 0 0}.ok{display:inline-block;background:#eaf6ed;color:#206437;border-radius:12px;padding:4px 10px;font-size:12px;font-weight:700}
 </style></head><body><main><div class="logo">PureFruit</div><section class="card">
 {% if order.customer_verification == 'verified' %}
@@ -31,27 +39,34 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 <h1>Please confirm your order</h1>
 {% if order.otp_required %}
 <div class="otp-box">
-  <h2>Verify your mobile by SMS</h2>
-  <p class="muted">We sent a six-digit code to the mobile number ending in <strong>{{ order.phone[-4:] }}</strong>. Enter it to confirm your order. Codes expire in five minutes.</p>
+  <h2>Confirm your first order with an SMS code</h2>
+  <p class="note-strong">One-time verification on this phone/browser — repeat orders won't need an OTP for 90 days when your name, number and flat are unchanged.</p>
+  <p class="muted">Six-digit code for your number ending in <strong>{{ order.phone[-4:] }}</strong>. Codes expire in five minutes.</p>
+  {% if order.otp_send_state == 'sent' %}
+  <p class="notice sent" role="status">MSG91 accepted the SMS request. If no message arrives, check your SMS inbox and use Resend below.</p>
+  {% elif order.otp_send_state == 'failed' %}
+  <p class="notice failed" role="alert"><strong>SMS not sent.</strong> The SMS provider rejected or could not complete the request. No order is confirmed or prepared. Use Resend after 60 seconds, or contact PureFruit.</p>
+  {% else %}
+  <p class="notice failed" role="status">SMS delivery has not been confirmed. Your order is on hold until OTP verification succeeds.</p>
+  {% endif %}
   {% if same_order_browser %}
-    {% if order.otp_send_state == 'sent' %}
-    <form method="post" action="{{ url_for('daily_verify_otp',order_ref=order.order_ref) }}">
+    <form id="sms-otp-form" method="post" action="{{ url_for('daily_verify_otp',order_ref=order.order_ref) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <label for="otp">SMS verification code</label>
-      <input type="text" name="otp" id="otp" minlength="6" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" required>
-      <button type="submit">Verify &amp; confirm order</button>
+      <label for="otp">Enter SMS verification code</label>
+      <input type="text" name="otp" id="otp" minlength="6" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="done" placeholder="6-digit code" aria-describedby="otp-help" required {% if order.otp_send_state != 'sent' %}disabled{% endif %}>
+      <div class="otp-actions">
+        <button id="verify-otp-button" type="submit" {% if order.otp_send_state != 'sent' %}disabled{% endif %}>Verify &amp; confirm order</button>
+      </div>
+      <p id="otp-help" class="otp-help">On supported phones, the code can appear above your keyboard. Android Chrome may request permission to read the SMS automatically. Otherwise enter the code manually.</p>
     </form>
-    {% else %}
-    <p class="muted">The SMS could not be sent or is pending. You can retry below.</p>
-    {% endif %}
     <form method="post" action="{{ url_for('daily_resend_otp',order_ref=order.order_ref) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button type="submit" class="resend">Resend SMS code (after 60 seconds)</button>
     </form>
   {% else %}
-    <p class="muted">Open this page on the same browser used to place the order, or contact PureFruit for assistance.</p>
+    <p class="muted">Open this page in the same browser used to place the order, or contact PureFruit for assistance.</p>
   {% endif %}
-  <p class="note">Once you verify, this browser will be remembered for 90 days when you order using the same mobile number, name and flat. No WhatsApp confirmation is required.</p>
+  <p class="note">Your order will only be confirmed after verification. No WhatsApp confirmation is needed.</p>
 </div>
 {% else %}
 <div class="instructions"><strong>Not yet confirmed for delivery.</strong><br>For existing orders or while SMS verification is being configured, PureFruit staff will call your registered mobile number to confirm your order before dispatch.</div>
@@ -134,4 +149,41 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 </script>
 </section>
 {% endif %}
+<script>
+(function(){
+  const input=document.getElementById('otp');
+  const form=document.getElementById('sms-otp-form');
+  if(!input || !form || input.disabled)return;
+  let submitted=false;
+  function verifyOnce(){
+    if(submitted || !form.reportValidity())return;
+    submitted=true;
+    const button=document.getElementById('verify-otp-button');
+    if(button){button.disabled=true;button.textContent='Verifying…';}
+    form.requestSubmit();
+  }
+  let typingTimer;
+  input.addEventListener('input',function(){
+    input.value=input.value.replace(/\\D/g,'').slice(0,6);
+    clearTimeout(typingTimer);
+    if(input.value.length===6)typingTimer=setTimeout(verifyOnce,350);
+  });
+  // WebOTP is available in supported secure-context browsers (primarily
+  // Android Chromium). The SMS must contain an origin-bound code, so with
+  // MSG91's default SMS text this may not trigger; manual entry still works.
+  if('OTPCredential' in window && navigator.credentials &&
+      typeof navigator.credentials.get==='function'){
+    const controller=new AbortController();
+    form.addEventListener('submit',function(){controller.abort();},{once:true});
+    navigator.credentials.get({
+      otp:{transport:['sms']},signal:controller.signal
+    }).then(function(credential){
+      if(credential && /^\\d{6}$/.test(credential.code)){
+        input.value=credential.code;
+        verifyOnce();
+      }
+    }).catch(function(){ /* manual input remains available */ });
+  }
+})();
+</script>
 </main></body></html>
