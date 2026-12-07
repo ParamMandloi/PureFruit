@@ -626,6 +626,30 @@ class DailyOrdersTest(unittest.TestCase):
 
 
 
+    def test_failed_sms_without_diagnostic_does_not_claim_provider_response(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "test-auth",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-token",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "error", "message": "Unexpected failure"
+            }
+            sent = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            ref = sent.headers["Location"].rsplit("/",1)[-1]
+            # Model an error record written before safe error categorisation existed.
+            with app_module.get_db() as con:
+                con.execute("UPDATE daily_orders SET otp_send_error='' WHERE order_ref=?", (ref,))
+            self.staff_login()
+            page = self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"No detailed error recorded", page.data)
+            self.assertIn(b"API: MSG91 Widget", page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-07.3",page.data)
+            self.assertNotIn(b"SMS not sent: Provider error", page.data)
+            self.assertNotIn(b"test-token", page.data)
+
     def test_first_order_explains_otp_and_non_active_provider_to_customers(self):
         self.open_menu()
         not_ready = self.client.get("/order")
@@ -1311,6 +1335,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-07.3",page.data)
         self.assertIn(b"Phone-call verification only",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
