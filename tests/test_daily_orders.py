@@ -3,6 +3,7 @@ import importlib
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -314,7 +315,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertNotIn(b"phonepe://pay?", page.data)
         self.assertNotIn(b"tez://upi/pay?", page.data)
         self.assertNotIn(b'href="upi://pay?', page.data)
-        self.assertIn(b"wa.me/918074062979", page.data)
+        self.assertNotIn(b"wa.me/", page.data)
         ref = order.headers["Location"].rsplit("/", 1)[-1]
         qr = self.client.get("/daily/qr/"+ref+".png")
         self.assertEqual(qr.status_code, 200)
@@ -464,7 +465,7 @@ class DailyOrdersTest(unittest.TestCase):
         thanks = self.client.get(reported.headers["Location"])
         self.assertIn(b"Payment reported", thanks.data)
         self.assertIn(b"Customer confirmation is a separate requirement", thanks.data)
-        self.assertIn(b"wa.me/", thanks.data)
+        self.assertNotIn(b"wa.me/", thanks.data)
         # Repeated tapping is safe.
         self.assertEqual(self.client.post(path, data={"csrf_token": csrf}).status_code, 303)
         with app_module.get_db() as con:
@@ -520,20 +521,106 @@ class DailyOrdersTest(unittest.TestCase):
         })
         self.assertEqual(missing_evidence.status_code, 400)
         confirmed = self.client.post(order_url + "/customer-verification", data={
-            "csrf_token": csrf, "action": "verify", "method": "whatsapp_inbound",
+            "csrf_token": csrf, "action": "verify", "method": "phone_call",
             "confirmed": "yes",
         })
         self.assertEqual(confirmed.status_code, 302)
         with app_module.get_db() as con:
             row = con.execute("SELECT customer_verification,customer_verified_via FROM daily_orders").fetchone()
         self.assertEqual((row["customer_verification"], row["customer_verified_via"]),
-                         ("verified", "whatsapp_inbound"))
+                         ("verified", "phone_call"))
         for next_state in ("preparing", "delivered"):
             allowed = self.client.post(order_url + "/status", data={
                 "csrf_token": csrf, "status": next_state, "date": self.service_date,
             })
             self.assertEqual(allowed.status_code, 302)
         self.assertIn(b"Delivery confirmed", self.client.get(posted.headers["Location"]).data)
+
+    def test_sms_otp_confirms_order_only_after_provider_checks_code(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "fake-in-tests-only",
+            "MSG91_OTP_TEMPLATE_ID": "test-template",
+        }), patch("daily_orders.requests.post") as send, patch("daily_orders.requests.get") as verify:
+            send.return_value.status_code = 200
+            send.return_value.json.return_value = {"type": "success"}
+            verify.return_value.status_code = 200
+            verify.return_value.json.return_value = {"type": "success"}
+            placed = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            self.assertEqual(placed.status_code, 303)
+            self.assertEqual(send.call_count, 1)
+            params = send.call_args.kwargs["params"]
+            self.assertEqual(params["mobile"], "919876543210")
+            self.assertEqual(params["otp_length"], "6")
+            self.assertEqual(params["otp_expiry"], "5")
+            ref = placed.headers["Location"].split("/")[-1]
+            thankyou = self.client.get(placed.headers["Location"])
+            self.assertIn(b"Verify your mobile by SMS", thankyou.data)
+            self.assertIn(b"ending in <strong>3210</strong>", thankyou.data)
+            self.assertIn(b"Verify &amp; confirm order", thankyou.data)
+            self.assertNotIn(b"wa.me/", thankyou.data)
+            self.assertNotIn(b"Optional UPI payment", thankyou.data)
+            with self.client.session_transaction() as sess:
+                csrf = sess["csrf_token"]
+            staff_csrf = self.staff_login()
+            prohibited = self.client.post("/staff/daily/order/"+ref+"/customer-verification",
+                data={"csrf_token":staff_csrf, "action":"verify", "method":"phone_call", "confirmed":"yes"})
+            self.assertEqual(prohibited.status_code, 409)
+            blocked = self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":staff_csrf, "status":"delivered"})
+            self.assertEqual(blocked.status_code, 409)
+            with app_module.get_db() as con:
+                self.assertEqual(con.execute(
+                    "SELECT customer_verification,otp_required FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()[:], ("pending", 1))
+            confirmed = self.client.post("/daily/thanks/"+ref+"/verify-otp",
+                data={"csrf_token":staff_csrf,"otp":"123456"}, follow_redirects=False)
+            self.assertEqual(confirmed.status_code, 303)
+            self.assertEqual(verify.call_args.kwargs["params"],
+                             {"mobile":"919876543210","otp":"123456"})
+            with app_module.get_db() as con:
+                row = con.execute(
+                    "SELECT customer_verification,customer_verified_via FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+                self.assertEqual(tuple(row), ("verified","sms_otp"))
+            after = self.client.get("/daily/thanks/"+ref)
+            self.assertIn(b"Delivery confirmed", after.data)
+            self.assertIn(b"Optional UPI payment", after.data)
+            allowed = self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":staff_csrf, "status":"delivered"})
+            self.assertEqual(allowed.status_code, 302)
+
+    def test_sms_otp_wrong_code_limited_and_no_cross_browser_verification(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "fake-in-tests-only",
+            "MSG91_OTP_TEMPLATE_ID": "test-template",
+        }), patch("daily_orders.requests.post") as send, patch("daily_orders.requests.get") as verify:
+            send.return_value.status_code = 200
+            send.return_value.json.return_value = {"type":"success"}
+            verify.return_value.status_code = 200
+            verify.return_value.json.return_value = {"type":"error"}
+            placed = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            ref = placed.headers["Location"].split("/")[-1]
+            other = app.test_client()
+            other.get("/order")
+            with other.session_transaction() as sess:
+                other_csrf = sess["csrf_token"]
+            self.assertEqual(other.post("/daily/thanks/"+ref+"/verify-otp",
+                data={"csrf_token":other_csrf,"otp":"111111"}).status_code,403)
+            with self.client.session_transaction() as sess:
+                csrf = sess["csrf_token"]
+            for _ in range(5):
+                bad = self.client.post("/daily/thanks/"+ref+"/verify-otp",
+                    data={"csrf_token":csrf,"otp":"111111"})
+                self.assertEqual(bad.status_code, 303)
+            self.assertEqual(verify.call_count, 5)
+            locked = self.client.post("/daily/thanks/"+ref+"/verify-otp",
+                data={"csrf_token":csrf,"otp":"111111"})
+            self.assertEqual(locked.status_code, 429)
+            self.assertEqual(self.client.post("/daily/thanks/"+ref+"/resend-otp",
+                data={"csrf_token":csrf}).status_code, 303)
+            self.assertEqual(send.call_count,1)  # 60-second cooldown
 
     def test_disputed_order_blocked_and_audit_preserved(self):
         self.open_menu()
