@@ -624,6 +624,129 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(send.call_count,1)  # 60-second cooldown
 
 
+
+    def test_msg91_widget_verifies_token_and_exact_order_mobile(self):
+        self.open_menu()
+        config = {
+            "MSG91_AUTH_KEY": "test-account-authkey",
+            "MSG91_WIDGET_ID": "366c676e5774383036383932",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-widget-token",
+        }
+        jwt = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ0ZXN0IjoidHJ1ZSJ9.fake-signature"
+        def provider(status, value):
+            class Response:
+                status_code = status
+                def json(self):
+                    return value
+            return Response()
+        with patch.dict(os.environ, config), patch("daily_orders.requests.post") as api:
+            api.side_effect = [
+                provider(200, {"type":"success","message":"abc12345fedcba98"}),
+                provider(200, {"type":"success","message":jwt}),
+                provider(200, {"type":"success","message":"919876543210"}),
+            ]
+            placed = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            ref = placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                order = con.execute("SELECT otp_provider,otp_widget_req_id,customer_verification "
+                                    "FROM daily_orders WHERE order_ref=?", (ref,)).fetchone()
+            self.assertEqual(tuple(order), ("widget","abc12345fedcba98","pending"))
+            self.assertEqual(api.call_count,1)
+            send = api.call_args_list[0]
+            self.assertTrue(send.args[0].endswith("/widget/sendOtp"))
+            self.assertEqual(send.kwargs["json"]["identifier"],"919876543210")
+            self.assertEqual(send.kwargs["json"]["tokenAuth"], "test-widget-token")
+            self.assertNotIn(b"test-widget-token", self.client.get(placed.headers["Location"]).data)
+            with self.client.session_transaction() as sess:
+                csrf = sess["csrf_token"]
+            confirmed = self.client.post("/daily/thanks/"+ref+"/verify-otp",
+                                         data={"csrf_token":csrf,"otp":"123456"})
+            self.assertEqual(confirmed.status_code,303)
+            self.assertEqual(api.call_count,3)
+            verify = api.call_args_list[1]
+            self.assertTrue(verify.args[0].endswith("/widget/verifyOtp"))
+            self.assertEqual(verify.kwargs["json"]["reqId"],"abc12345fedcba98")
+            token_check = api.call_args_list[2]
+            self.assertTrue(token_check.args[0].endswith("/widget/verifyAccessToken"))
+            self.assertEqual(token_check.kwargs["headers"]["authkey"], "test-account-authkey")
+            self.assertEqual(token_check.kwargs["json"]["access-token"],jwt)
+            with app_module.get_db() as con:
+                verified = con.execute("SELECT customer_verification,customer_verified_via "
+                    "FROM daily_orders WHERE order_ref=?", (ref,)).fetchone()
+            self.assertEqual(tuple(verified), ("verified","sms_otp"))
+            self.assertIn(b"Delivery confirmed", self.client.get(placed.headers["Location"]).data)
+            # A previously verified browser can make another order without SMS.
+            reordered = self.client.post("/order", data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(reordered.status_code,303)
+            self.assertEqual(api.call_count,3)
+            ref2 = reordered.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                trusted = con.execute("SELECT customer_verification,otp_required FROM daily_orders "
+                    "WHERE order_ref=?", (ref2,)).fetchone()
+            self.assertEqual(tuple(trusted), ("verified",0))
+
+    def test_msg91_widget_rejects_valid_otp_for_someone_elses_number(self):
+        self.open_menu()
+        config = {
+            "MSG91_AUTH_KEY": "test-account-authkey",
+            "MSG91_WIDGET_ID": "366c676e5774383036383932",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-widget-token",
+        }
+        jwt = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJ0ZXN0IjoidHJ1ZSJ9.fake-signature"
+        class Reply:
+            status_code = 200
+            def __init__(self, payload):
+                self.payload = payload
+            def json(self):
+                return self.payload
+        with patch.dict(os.environ,config),patch("daily_orders.requests.post") as api:
+            api.side_effect = [
+                Reply({"type":"success","message":"reqid23456789abc"}),
+                Reply({"type":"success","message":jwt}),
+                Reply({"type":"success","message":"919999999999"}),
+            ]
+            placed=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with self.client.session_transaction() as sess:
+                csrf=sess["csrf_token"]
+            denied=self.client.post("/daily/thanks/"+ref+"/verify-otp",
+                                    data={"csrf_token":csrf,"otp":"123456"})
+            self.assertEqual(denied.status_code,303)
+            with app_module.get_db() as con:
+                check=con.execute("SELECT customer_verification FROM daily_orders WHERE order_ref=?",
+                                  (ref,)).fetchone()
+                self.assertEqual(check["customer_verification"],"pending")
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM daily_verified_devices").fetchone()[0],0)
+            self.staff_login()
+            self.assertEqual(self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":"staff-test-csrf","status":"delivered"}).status_code,409)
+
+    def test_msg91_widget_fail_closed_if_provider_error_or_unconfigured(self):
+        self.open_menu()
+        config = {
+            "MSG91_AUTH_KEY": "test-account-authkey",
+            "MSG91_WIDGET_ID": "366c676e5774383036383932",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-widget-token",
+        }
+        with patch.dict(os.environ,config),patch("daily_orders.requests.post") as api:
+            api.return_value.status_code=200
+            api.return_value.json.return_value={"type":"error","message":"Invalid Widget ID"}
+            placed=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                check=con.execute("SELECT otp_send_state,customer_verification FROM daily_orders "
+                                  "WHERE order_ref=?", (ref,)).fetchone()
+            self.assertEqual(tuple(check),("failed","pending"))
+            self.assertIn(b"could not be sent",self.client.get(placed.headers["Location"]).data)
+            with self.client.session_transaction() as sess:
+                csrf=sess["csrf_token"]
+            cannot_confirm=self.client.post("/daily/thanks/"+ref+"/verify-otp",
+                data={"csrf_token":csrf,"otp":"123456"})
+            self.assertEqual(cannot_confirm.status_code,409)
+            self.assertEqual(api.call_count,1)
+
     def test_otp_verified_browser_can_reorder_without_another_sms(self):
         self.open_menu()
         with patch.dict(os.environ, {
