@@ -98,7 +98,7 @@ def _msg91_safe_rejection_hint(message):
     for token in tokens[:22]:
         word = token.strip(".,!?;:()[]{}\\\"'/-").lower()
         if word.isascii() and word.isalpha() and word in allowed:
-            safe_tokens.append(word)
+            safe_tokens.append(token)
             known += 1
         else:
             if not safe_tokens or safe_tokens[-1] != "[redacted]":
