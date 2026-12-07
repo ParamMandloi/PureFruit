@@ -176,15 +176,17 @@ def send_daily_order_alert(order):
         return False
     label = {"morning": "8–9:30 AM", "afternoon": "4–5:30 PM"}.get(
         order.get("delivery_slot"), "Unknown slot")
+    verified = order.get("customer_verification") == "verified"
     message = "\n".join([
-        "PureFruit | NEW DAILY ORDER — VERIFY CUSTOMER BEFORE DISPATCH",
+        "PureFruit | NEW DAILY ORDER — " + ("CUSTOMER VERIFIED" if verified else "VERIFY CUSTOMER BEFORE DISPATCH"),
         "Order: " + _safe(order.get("order_ref")),
         "Juice: " + _safe(order.get("juice")) + " · " + _safe(order.get("portions")) + " portions",
         "Customer: " + _safe(order.get("name"), 70) + " | Mobile: " + _safe(order.get("phone"), 20),
         "Value: ₹" + _safe(order.get("total_price")),
         "Date: " + _safe(order.get("service_date")) + " · " + label,
         "Building / Flat: " + _safe(order.get("building_flat"), 80),
-        "Hold preparation until phone call or inbound WhatsApp confirmation matches the customer.",
+        "Customer verified; prepare for scheduled dispatch." if verified else
+        "Hold preparation until customer verifies SMS OTP or completes a staff phone call.",
         "Manage: https://www.purefruit.in/staff/daily",
     ])
     return _send_text(token, chat_id, message)
