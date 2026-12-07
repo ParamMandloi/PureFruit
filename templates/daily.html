@@ -109,7 +109,11 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
             <button class="submit" id="submit" type="submit">Place Order</button>
           </div>
         </div>
-        <p class="note">First order: verify your mobile with a six-digit SMS code. Returning from the same verified browser with the same details: no repeat OTP for 90 days. Until SMS setup is active, staff verifies orders by phone. Payment is optional.</p>
+        {% if otp_ready %}
+        <p class="note" role="status"><strong>OTP is needed only the first time on this phone/browser.</strong> After verification, repeat orders from the same browser with the same name, mobile number and flat won't need OTP for 90 days. After placing the order, you'll see the six-digit code entry screen. Payment is optional.</p>
+        {% else %}
+        <p class="note" role="status"><strong>SMS OTP is not active on this site yet.</strong> Your request will be held until PureFruit verifies it by phone. Do not expect an SMS or an OTP field until SMS setup is complete. Payment is optional.</p>
+        {% endif %}
       </form>
       {% if customer %}
       <form action="{{ url_for('forget_daily_customer') }}" method="post">

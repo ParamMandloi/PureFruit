@@ -556,7 +556,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(params["otp_expiry"], "5")
             ref = placed.headers["Location"].split("/")[-1]
             thankyou = self.client.get(placed.headers["Location"])
-            self.assertIn(b"Verify your mobile by SMS", thankyou.data)
+            self.assertIn(b"Confirm your first order with an SMS code", thankyou.data)
             self.assertIn(b"ending in <strong>3210</strong>", thankyou.data)
             self.assertIn(b"Verify &amp; confirm order", thankyou.data)
             self.assertNotIn(b"wa.me/", thankyou.data)
@@ -624,6 +624,81 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(send.call_count,1)  # 60-second cooldown
 
 
+
+
+    def test_first_order_explains_otp_and_non_active_provider_to_customers(self):
+        self.open_menu()
+        not_ready = self.client.get("/order")
+        self.assertIn(b"SMS OTP is not active on this site yet", not_ready.data)
+        self.assertIn(b"Your request will be held", not_ready.data)
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "test-authkey",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-token",
+        }):
+            ready = self.client.get("/order")
+            self.assertIn(b"OTP is needed only the first time", ready.data)
+            self.assertIn(b"won't need OTP for 90 days", ready.data)
+
+    def test_sms_otp_input_always_visible_when_requested_and_autofill_progressive(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "test-authkey",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-token",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "success", "message": "req1234abc5678"
+            }
+            placed = self.client.post("/order", data=self.form_fields(),
+                                      follow_redirects=False)
+            self.assertEqual(placed.status_code, 303)
+            page = self.client.get(placed.headers["Location"])
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"Confirm your first order with an SMS code", page.data)
+            self.assertIn(b"One-time verification on this phone/browser", page.data)
+            self.assertIn(b'id="sms-otp-form"', page.data)
+            self.assertIn(b'id="otp"', page.data)
+            self.assertIn(b'autocomplete="one-time-code"', page.data)
+            self.assertIn(b'inputmode="numeric"', page.data)
+            self.assertIn(b"OTPCredential", page.data)
+            self.assertIn(b"navigator.credentials.get", page.data)
+            self.assertIn(b"form.requestSubmit()", page.data)
+            self.assertIn(b"MSG91 accepted the SMS request", page.data)
+
+    def test_sms_otp_failed_send_has_visible_disabled_input_and_safe_staff_reason(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "test-authkey",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-token",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "error", "message": "Invalid Widget ID"
+            }
+            placed = self.client.post("/order", data=self.form_fields(),
+                                      follow_redirects=False)
+            self.assertEqual(placed.status_code, 303)
+            page = self.client.get(placed.headers["Location"])
+            self.assertIn(b"SMS not sent", page.data)
+            self.assertIn(b'id="otp"', page.data)
+            self.assertIn(b"disabled", page.data)
+            self.assertIn(b"Resend SMS code", page.data)
+            ref = placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                order = con.execute(
+                    "SELECT otp_send_error,otp_send_state,customer_verification "
+                    "FROM daily_orders WHERE order_ref=?", (ref,)
+                ).fetchone()
+            self.assertEqual(tuple(order),("Widget ID rejected","failed","pending"))
+            self.staff_login()
+            staff = self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"SMS send failures", staff.data)
+            self.assertIn(b"Widget ID rejected", staff.data)
+            self.assertIn(b"SMS not sent", staff.data)
+            self.assertNotIn(b"test-token", staff.data)
 
     def test_msg91_widget_verifies_token_and_exact_order_mobile(self):
         self.open_menu()
@@ -739,7 +814,7 @@ class DailyOrdersTest(unittest.TestCase):
                 check=con.execute("SELECT otp_send_state,customer_verification FROM daily_orders "
                                   "WHERE order_ref=?", (ref,)).fetchone()
             self.assertEqual(tuple(check),("failed","pending"))
-            self.assertIn(b"could not be sent",self.client.get(placed.headers["Location"]).data)
+            self.assertIn(b"SMS not sent",self.client.get(placed.headers["Location"]).data)
             with self.client.session_transaction() as sess:
                 csrf=sess["csrf_token"]
             cannot_confirm=self.client.post("/daily/thanks/"+ref+"/verify-otp",
@@ -795,7 +870,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(audit["action"], "verify")
             thanks = self.client.get(second.headers["Location"])
             self.assertIn(b"no new OTP needed", thanks.data)
-            self.assertNotIn(b"Verify your mobile by SMS", thanks.data)
+            self.assertNotIn(b"Confirm your first order with an SMS code", thanks.data)
 
     def test_change_of_verified_flat_requires_new_otp(self):
         self.open_menu()
@@ -1220,7 +1295,7 @@ class DailyOrdersTest(unittest.TestCase):
             secure = self.client.get("/staff?date="+self.service_date)
             self.assertEqual(secure.status_code,200)
             self.assertIn(b"MSG91 Widget credentials configured",secure.data)
-            self.assertIn(b"successful live OTP test",secure.data)
+            self.assertIn(b"SMS delivery is not yet proven",secure.data)
             self.assertNotIn(b"private-test-authkey",secure.data)
             self.assertNotIn(b"private-test-widget-token",secure.data)
         anonymous=app.test_client().get("/staff?date="+self.service_date)

@@ -138,7 +138,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
   {% if not otp_security.widget_configured %}
   <p class="hint" style="margin:4px 0 0">To enable SMS verification, set MSG91_AUTH_KEY, MSG91_WIDGET_ID and MSG91_WIDGET_TOKEN_AUTH in Railway. Do not make juice for unverified orders.</p>
   {% else %}
-  <p class="hint" style="margin:4px 0 0">Widget credentials are present. A successful live OTP test is still needed to confirm SMS delivery.</p>
+  <p class="hint" style="margin:4px 0 0">Widget credentials are present, but SMS delivery is not yet proven. Check MSG91 → OTP Widget/SDK → Logs for rejected SMS attempts. Only prepare verified portions.</p>
   {% endif %}
 </section>
 
@@ -156,6 +156,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <div class="metric" style="background:#e8f5ea;border-color:#b9dbc1"><small>Prepare now · verified</small><span class="big">{{ stats.prepare_portions }}</span></div>
     <div class="metric"><small>All requested</small><span class="big">{{ stats.portions }}</span></div>
     <div class="metric"><small>Awaiting verification · hold</small><span class="big">{{ stats.pending_portions }}</span></div>
+    <div class="metric" {% if stats.otp_send_failed %}style="background:#fff0ea;border-color:#eeaa85"{% endif %}><small>SMS send failures</small><span class="big">{{ stats.otp_send_failed }}</span></div>
     <div class="metric"><small>8–9 AM ready</small><span class="big">{{ stats.prepare_morning }}</span></div>
     <div class="metric"><small>4–5 PM ready</small><span class="big">{{ stats.prepare_afternoon }}</span></div>
     <div class="metric"><small>Unpaid</small><span class="big">{{ stats.unpaid }}</span></div>
@@ -238,6 +239,9 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
         <div class="customer-check">{{ 'Awaiting customer SMS OTP; staff cannot bypass verification.' if order.otp_required else 'Verify mobile, building/flat and portions by phone before delivery.' }}
+          {% if order.otp_required and order.otp_send_state == 'failed' %}
+          <div style="color:#a03519;font-weight:700">SMS not sent: {{ order.otp_send_error or 'Provider error' }}. Check MSG91 Widget Logs.</div>
+          {% endif %}
           {% if not order.otp_required and view!='archived' and order.status!='cancelled' %}
           <form method="post" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
