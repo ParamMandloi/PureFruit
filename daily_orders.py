@@ -562,6 +562,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         response = app.make_response((render_template(
             "daily.html", csrf=csrf_token(), nonce=nonce,
             options=options, menu=selected, customer=customer,
+            otp_ready=sms_otp_enabled(),
             image=JUICES.get(selected["juice"], ""), error=error,
             limit=MAX_DAILY_ORDERS
         ), status))
@@ -980,6 +981,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 if r["customer_verification"] == "verified"),
             "pending_portions": sum(r["portions"] for r in valid
                 if r["customer_verification"] in ("pending", "legacy")),
+            "otp_send_failed": sum(1 for r in valid
+                if r["otp_required"] and r["customer_verification"] == "pending"
+                and r["otp_send_state"] == "failed"),
             "value": sum(r["total_price"] for r in valid),
             "unpaid": sum(r["payment_status"] != "paid" for r in valid),
             "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy") and r["status"] not in ("delivered", "cancelled") for r in valid),
