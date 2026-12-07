@@ -36,6 +36,24 @@ Do **not** set `MSG91_OTP_TEMPLATE_ID` for the default Widget setup. That variab
 is for the older DLT-template SendOTP API. When all three Widget variables exist,
 Widget mode takes priority for new orders.
 
+## Important: MSG91 Widget default CAPTCHA blocks backend REST OTP
+
+MSG91's [Widget API notes](https://docs.msg91.com/otp-widget) state that
+**CAPTCHA validation and Invisible OTP are not supported** in direct REST API
+calls; both must be off for the current Flask server-to-server OTP flow.
+MSG91's help page also says new widgets may have reCAPTCHA enabled by default.
+If an order displays **SMS not sent**, check
+**MSG91 → Widgets → SecureOTPWidget0PHF → Widget Settings** for these features,
+and **OTP Widget/SDK → Logs** for "Invalid Captcha Token" or another rejection.
+
+Disabling CAPTCHA removes one provider-level protection against automated SMS
+pumping. PureFruit retains CSRF, honeypot, 3 orders/hour/browser and
+3 orders/hour/target mobile, but an attacker could still rotate browsers and
+phone numbers. Add a separate bot challenge before significantly expanding
+volume; prefer MSG91's client SDK with working CAPTCHA if these protections
+are insufficient. Do not disable anti-abuse safeguards merely to bypass an
+unexplained error: verify the exact failed attempt in provider logs first.
+
 ## SMS delivery and one-time-code autofill
 
 - The OTP input appears **on the next step immediately after submitting /order**.

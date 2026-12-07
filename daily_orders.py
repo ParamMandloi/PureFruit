@@ -78,6 +78,15 @@ def msg91_widget_send(mobile):
         # Categorize known errors without exposing raw MSG91 responses, tokens,
         # mobile numbers or provider request details to the user interface.
         message = str(payload.get("message") or "").lower()
+        # Direct Widget API calls do not support CAPTCHA tokens or Invisible
+        # OTP. MSG91 enables CAPTCHA by default on newly created widgets.
+        if "captcha" in message or "recaptcha" in message:
+            return None, "Widget CAPTCHA is enabled — server API incompatible"
+        if "invisible" in message:
+            return None, "Invisible OTP is enabled — server API incompatible"
+        if ("credit" in message or "balance" in message
+                or "insufficient" in message or "wallet" in message):
+            return None, "Insufficient MSG91 SMS credits or wallet balance"
         if "widget" in message and ("invalid" in message or "not found" in message):
             return None, "Widget ID rejected"
         if "auth" in message or "token" in message:

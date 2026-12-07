@@ -667,6 +667,32 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn(b"form.requestSubmit()", page.data)
             self.assertIn(b"MSG91 accepted the SMS request", page.data)
 
+    def test_msg91_widget_captcha_api_failure_is_explained_privately(self):
+        self.open_menu()
+        with patch.dict(os.environ, {
+            "MSG91_AUTH_KEY": "test-auth",
+            "MSG91_WIDGET_ID": "test-widget",
+            "MSG91_WIDGET_TOKEN_AUTH": "test-token",
+        }), patch("daily_orders.requests.post") as api:
+            api.return_value.status_code = 200
+            api.return_value.json.return_value = {
+                "type": "error", "message": "Invalid Captcha Token"
+            }
+            placed = self.client.post("/order", data=self.form_fields(), follow_redirects=False)
+            ref = placed.headers["Location"].rsplit("/", 1)[-1]
+            with app_module.get_db() as con:
+                order = con.execute(
+                    "SELECT otp_send_state,otp_send_error,customer_verification "
+                    "FROM daily_orders WHERE order_ref=?", (ref,)
+                ).fetchone()
+            self.assertEqual(tuple(order), (
+                "failed", "Widget CAPTCHA is enabled — server API incompatible",
+                "pending"))
+            self.staff_login()
+            staff = self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"server API incompatible", staff.data)
+            self.assertNotIn(b"test-token", staff.data)
+
     def test_sms_otp_failed_send_has_visible_disabled_input_and_safe_staff_reason(self):
         self.open_menu()
         with patch.dict(os.environ, {
