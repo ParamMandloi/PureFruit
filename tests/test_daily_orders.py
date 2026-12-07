@@ -700,7 +700,7 @@ class DailyOrdersTest(unittest.TestCase):
         }), patch("daily_orders.requests.post") as api:
             api.return_value.status_code = 200
             api.return_value.json.return_value = {
-                "type": "error", "message": "SMS service not activated"
+                "type": "error", "message": "SMS service unavailable"
             }
             placed = self.client.post("/order", data=self.form_fields(),
                                       follow_redirects=False)
@@ -708,10 +708,10 @@ class DailyOrdersTest(unittest.TestCase):
             with app_module.get_db() as con:
                 reason = con.execute("SELECT otp_send_error FROM daily_orders WHERE order_ref=?",
                                      (ref,)).fetchone()["otp_send_error"]
-            self.assertEqual(reason, "Provider rejected SMS request: SMS service not activated")
+            self.assertEqual(reason, "Provider rejected SMS request: SMS service unavailable")
             self.staff_login()
             page = self.client.get("/staff?date="+self.service_date)
-            self.assertIn(b"SMS service not activated", page.data)
+            self.assertIn(b"SMS service unavailable", page.data)
             self.assertNotIn(b"private-api-key", page.data)
 
     def test_provider_unknown_sensitive_error_is_redacted(self):
