@@ -29,15 +29,19 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 {% if order.customer_verification == 'verified' %}
 <span class="ok">✓ Customer confirmed</span>
 <h1>Your juice is booked!</h1>
-<div class="success"><strong>Delivery confirmed.</strong><br>{{ 'Your verified browser was recognised; no new OTP needed.' if order.customer_verified_via == 'trusted_device' else 'Your SMS verification is complete.' if order.customer_verified_via == 'sms_otp' else 'Your phone confirmation is complete.' }} You may pay now or later.</div>
+<div class="success"><strong>Delivery confirmed.</strong><br>{{ 'We recognised your previously confirmed browser and apartment.' if order.customer_verified_via == 'trusted_device' else 'Your order has been confirmed.' }} You may pay now or later.</div>
 {% elif order.customer_verification == 'disputed' %}
 <span class="ok">Order under review</span>
 <h1>Please contact PureFruit</h1>
 <div class="instructions">This order has been flagged for review and will not be dispatched without a fresh confirmation.</div>
+{% elif order.risk_level == 'hold' %}
+<span class="ok">Security review</span>
+<h1>Your request is on hold</h1>
+<div class="instructions"><strong>Unusual order activity detected.</strong> This request has been recorded for staff review. Nothing will be prepared or dispatched unless a resident independently confirms the order. If this is genuine, contact PureFruit.</div>
 {% else %}
 <span class="ok">Order request received</span>
-<h1>Please confirm your order</h1>
-{% if order.otp_required %}
+<h1>We have received your order</h1>
+{% if order.otp_required and otp_checkout_active %}
 <div class="otp-box">
   <h2>Confirm your first order with an SMS code</h2>
   <p class="note-strong">One-time verification on this phone/browser — repeat orders won't need an OTP for 90 days when your name, number and flat are unchanged.</p>
@@ -69,7 +73,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   <p class="note">Your order will only be confirmed after verification. No WhatsApp confirmation is needed.</p>
 </div>
 {% else %}
-<div class="instructions"><strong>Not yet confirmed for delivery.</strong><br>For existing orders or while SMS verification is being configured, PureFruit staff will call your registered mobile number to confirm your order before dispatch.</div>
+<div class="instructions"><strong>Thank you for ordering!</strong> No OTP is required. Our team may call to confirm the resident and delivery address for a first order or unfamiliar browser. We prepare only after the order is confirmed.</div>
 {% endif %}
 {% endif %}
 {% with notices = get_flashed_messages(with_categories=true) %}
@@ -82,7 +86,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 <div class="line"><span>Slot</span><strong>{{ slots.get(order.delivery_slot, order.delivery_slot) }}</strong></div>
 <div class="line"><span>Delivery</span><strong>{{ order.building_flat }}</strong></div>
 <div class="line"><span>Total ({{ order.portions }} × ₹{{ order.unit_price }})</span><strong>₹{{ order.total_price }}</strong></div>
-{% if order.customer_verification == 'verified' or not order.otp_required %}
+{% if order.risk_level != 'hold' and order.customer_verification != 'disputed' %}
 <section class="optional" aria-label="Optional payment">
 {% if order.payment_status == 'paid' %}
   <p class="ok">✓ Payment received and verified</p>
@@ -90,7 +94,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   <p class="success"><strong>Payment reported — thank you!</strong><br>Our team will verify the bank credit. Customer confirmation is a separate requirement. Please don't pay twice.</p>
 {% else %}
   <h2 style="font-size:18px;margin:0 0 6px">Optional UPI payment</h2>
-  <p class="note">Payment is optional. Delivery requires verified customer confirmation{{ ' by SMS OTP' if order.otp_required else ' by phone' }}.</p>
+  <p class="note">Payment is optional. New customers may receive a confirmation call before preparation.</p>
   <p class="amount">₹{{ order.total_price }}</p>
   <p class="note">{{ order.portions }} portion(s) × ₹{{ order.unit_price }} per portion = <strong>₹{{ order.total_price }}</strong></p>
   <div class="mobile-pay" aria-label="Recommended payment using mobile number">
@@ -186,4 +190,11 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   }
 })();
 </script>
+{% if order.risk_level == 'hold' and order.risk_reason == 'Investigated IP and browser combination' and same_order_browser %}
+<script>
+window.addEventListener('load', function(){
+  alert("YOUR GAME IS OVER. Suspicious ordering activity has been detected. This request is recorded and on hold for security review. If this is a genuine order, please contact PureFruit.");
+});
+</script>
+{% endif %}
 </main></body></html>
