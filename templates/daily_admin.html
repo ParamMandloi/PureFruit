@@ -281,7 +281,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         {% if order.order_source == 'staff_assisted' %}<div class="customer-ok">Placed by PureFruit staff · customer's own mobile &amp; flat</div>{% endif %}
         <span class="status-chip chip-{{ order.display_state }}">{{ {'hold':'SECURITY HOLD','unconfirmed':'Verify resident','disputed':'Disputed','new':'Trusted','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
         {% if order.confirmation_bucket == 'ready' %}
-        <div class="customer-ok">✓ {{ 'Staff placed on customer's request · no callback needed' if order.customer_verified_via == 'staff_assisted' else 'Returning regular · trusted browser and same flat' if order.customer_verified_via == 'trusted_device' else 'Regular · multiple past doorstep deliveries' if order.customer_verified_via == 'repeat_deliveries' else 'Regular · previously paid and confirmed subscription' if order.customer_verified_via == 'paid_subscription' else 'Confirmed by staff · no need to call again for this order' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'Previously SMS confirmed' }}</div>
+        <div class="customer-ok">✓ {{ 'Staff placed on customer's request · no callback needed' if order.customer_verified_via in ('staff_assisted', 'staff_message') else 'Returning regular · trusted browser and same flat' if order.customer_verified_via == 'trusted_device' else 'Regular · multiple past doorstep deliveries' if order.customer_verified_via == 'repeat_deliveries' else 'Regular · previously paid and confirmed subscription' if order.customer_verified_via == 'paid_subscription' else 'Confirmed by staff · no need to call again for this order' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'Previously SMS confirmed' }}</div>
         {% elif order.customer_verification == 'disputed' %}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
@@ -302,6 +302,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
               <option value="phone_call">Resident callback + address check</option>
               <option value="resident_directory">Verified society contact</option>
               <option value="doorstep">Confirmed at doorstep</option>
+              <option value="staff_message">Customer requested via WhatsApp / direct message</option>
             </select>
             <label class="check-label"><input name="confirmed" type="checkbox" value="yes" required> Resident and flat independently confirmed</label>
             <button type="submit" class="secondary">Confirm resident</button>
