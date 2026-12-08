@@ -519,6 +519,42 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         ).fetchone()
         return verified is not None
 
+    def recognized_regular_history(con, device_tag, phone, name, location):
+        """Strong same-browser evidence from past completed fulfillment.
+
+        A phone number and apartment match alone never prove identity.
+        Require the existing browser cookie plus either two different delivered
+        daily service dates or a genuinely paid, confirmed subscription.
+        """
+        delivered = con.execute(
+            """SELECT COUNT(DISTINCT o.service_date) FROM daily_orders o
+               JOIN daily_order_provenance p ON p.order_ref=o.order_ref
+               WHERE p.device_tag=? AND o.phone=?
+                 AND lower(trim(o.name))=lower(trim(?))
+                 AND lower(trim(o.building_flat))=lower(trim(?))
+                 AND o.status='delivered' AND o.order_type='actual'
+                 AND o.customer_verification!='disputed'
+                 AND COALESCE(o.risk_level,'')!='hold'
+                 AND o.deleted_at IS NULL""",
+            (device_tag, phone, name, location)).fetchone()[0]
+        if delivered >= 2:
+            return "repeat_deliveries"
+        raw = request.cookies.get("purefruit_customer_device", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", raw):
+            return ""
+        sub_hash = hashlib.sha256(raw.encode("ascii")).hexdigest()
+        paid = con.execute(
+            """SELECT 1 FROM orders o
+               JOIN customer_order_devices d ON d.order_ref=o.order_ref
+               WHERE d.device_hash=? AND o.phone=?
+                 AND lower(trim(o.name))=lower(trim(?))
+                 AND lower(trim(o.tower || ' / ' || o.flat))=lower(trim(?))
+                 AND o.payment_status='paid'
+                 AND o.status IN ('confirmed','completed')
+               LIMIT 1""",
+            (sub_hash, phone, name, location)).fetchone()
+        return "paid_subscription" if paid else ""
+
     def same_order_browser(order_ref):
         """OTP verification is only allowed from the browser that initiated it."""
         raw = request.cookies.get(COOKIE_NAME, "")
@@ -825,6 +861,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         return render_form("Too many recent requests for this mobile. Please contact PureFruit.", 429)
                 trusted_returning = device_trust_active(
                     con, fingerprint, phone, name, location, stamp)
+                historic_regular = (
+                    recognized_regular_history(con, device_tag, phone, name, location)
+                    if not trusted_returning and not otp_checkout_active() else ""
+                )
                 recent_orders = con.execute(
                     """SELECT COUNT(*) FROM daily_order_provenance p
                        JOIN daily_orders o ON o.order_ref=p.order_ref
@@ -875,7 +915,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 risk_hold = bool(risk_reason)
                 # Do not auto-confirm even a known device when a new red flag
                 # arises; staff can clear the hold after independent checking.
-                trusted_returning = trusted_returning and not risk_hold
+                trusted_returning = (trusted_returning or bool(historic_regular)) and not risk_hold
+                if risk_hold:
+                    historic_regular = ""
 
                 con.execute(
                     """INSERT INTO daily_customers(phone,name,created_at,last_seen_at)
@@ -900,7 +942,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "customer_id": customer_id, "updated_at": stamp,
                     "customer_verification": "verified" if trusted_returning else "pending",
                     "customer_verified_at": stamp if trusted_returning else None,
-                    "customer_verified_via": "trusted_device" if trusted_returning else None,
+                    "customer_verified_via": (
+                        historic_regular if historic_regular and trusted_returning
+                        else "trusted_device" if trusted_returning else None),
                     "otp_required": int(otp_checkout_active() and not trusted_returning),
                     "otp_provider": "widget" if msg91_widget_enabled() else "sendotp",
                     "risk_level": "hold" if risk_hold else "",
@@ -922,10 +966,23 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     VALUES (?, ?, ?, ?, ?, ?)""",
                     (ref, stamp, device_tag, network_tag, agent_tag, fingerprint))
                 con.execute("DELETE FROM daily_verified_devices WHERE expires_at<=?", (stamp,))
+                if historic_regular and trusted_returning:
+                    # Promote old regular only when linked to independent
+                    # fulfillment evidence and this actual browser.
+                    expiry = (now_ist() + timedelta(days=STAFF_TRUST_DAYS)).isoformat(timespec="seconds")
+                    con.execute("""INSERT INTO daily_verified_devices
+                        (device_hash,phone,profile_hash,display_name,display_flat,verified_at,expires_at)
+                        VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(device_hash,phone,profile_hash) DO UPDATE SET
+                          display_name=excluded.display_name,
+                          display_flat=excluded.display_flat,
+                          verified_at=excluded.verified_at,expires_at=excluded.expires_at""",
+                        (fingerprint,phone,customer_profile_hash(name,location),
+                         name,location,stamp,expiry))
                 if trusted_returning:
                     con.execute("""INSERT INTO daily_order_verification_audit
                         (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
-                        (ref, stamp, "verify", "trusted_device"))
+                        (ref, stamp, "verify", order["customer_verified_via"]))
                 # Only short-lived correlation data is kept, except disputed
                 # cases which are retained for manual incident review.
                 expiry = (now_ist() - timedelta(days=30)).isoformat(timespec="seconds")
