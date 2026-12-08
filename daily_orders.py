@@ -556,7 +556,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             (sub_hash, phone, name, location)).fetchone()
         return "paid_subscription" if paid else ""
 
-    def previous_apartment_activity(con, phone, location, before):
+    def previous_apartment_activity(con, phone, location, before, before_id=None):
         """History is useful to staff, but does not authenticate this browser.
 
         Historic orders might predate first-party device provenance, and a
@@ -572,11 +572,12 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             return {"orders": 0, "delivery_dates": 0}
         rows = con.execute(
             """SELECT building_flat,service_date,status FROM daily_orders
-               WHERE phone=? AND created_at<?
+               WHERE phone=?
+                 AND (created_at<? OR (created_at=? AND id<?))
                  AND deleted_at IS NULL AND order_type='actual'
                  AND status!='cancelled' AND customer_verification!='disputed'
                  AND COALESCE(risk_level,'')!='hold'""",
-            (phone, before)).fetchall()
+            (phone, before, before, before_id if before_id is not None else 9223372036854775807)).fetchall()
         matches = [row for row in rows
                    if apartment_key(row["building_flat"]) == target]
         delivered_dates = {row["service_date"] for row in matches
@@ -1324,7 +1325,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             # before this UI change (including the affected 8 Dec order).
             for row in source_rows:
                 history = previous_apartment_activity(
-                    con, row["phone"], row["building_flat"], row["created_at"])
+                    con, row["phone"], row["building_flat"],
+                    row["created_at"], row["id"])
                 row["past_order_count"] = history["orders"]
                 row["past_delivery_dates"] = history["delivery_dates"]
 
