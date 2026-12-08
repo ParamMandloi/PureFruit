@@ -556,6 +556,34 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             (sub_hash, phone, name, location)).fetchone()
         return "paid_subscription" if paid else ""
 
+    def previous_apartment_activity(con, phone, location, before, before_id=None):
+        """History is useful to staff, but does not authenticate this browser.
+
+        Historic orders might predate first-party device provenance, and a
+        visitor can type someone else's phone and flat. Therefore this signal
+        changes staff wording ONLY, never automatic verification, risk holds
+        or the prepare/deliver authorization gate.
+        """
+        def apartment_key(value):
+            return re.sub(r"[^a-z0-9]", "", str(value).casefold())
+
+        target = apartment_key(location)
+        if not target:
+            return {"orders": 0, "delivery_dates": 0}
+        rows = con.execute(
+            """SELECT building_flat,service_date,status FROM daily_orders
+               WHERE phone=?
+                 AND (created_at<? OR (created_at=? AND id<?))
+                 AND deleted_at IS NULL AND order_type='actual'
+                 AND status!='cancelled' AND customer_verification!='disputed'
+                 AND COALESCE(risk_level,'')!='hold'""",
+            (phone, before, before, before_id if before_id is not None else 9223372036854775807)).fetchall()
+        matches = [row for row in rows
+                   if apartment_key(row["building_flat"]) == target]
+        delivered_dates = {row["service_date"] for row in matches
+                           if row["status"] == "delivered"}
+        return {"orders": len(matches), "delivery_dates": len(delivered_dates)}
+
     def same_order_browser(order_ref):
         """OTP verification is only allowed from the browser that initiated it."""
         raw = request.cookies.get(COOKIE_NAME, "")
@@ -860,6 +888,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         (phone, recent_cutoff)).fetchone()[0]
                     if recent_phone >= 3:
                         return render_form("Too many recent requests for this mobile. Please contact PureFruit.", 429)
+                previous_history = previous_apartment_activity(
+                    con, phone, location, stamp)
                 trusted_returning = device_trust_active(
                     con, fingerprint, phone, name, location, stamp)
                 historic_regular = (
@@ -950,6 +980,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "otp_provider": "widget" if msg91_widget_enabled() else "sendotp",
                     "risk_level": "hold" if risk_hold else "",
                     "risk_reason": risk_reason,
+                    # Only for staff notifications. Not stored as proof.
+                    "past_order_count": previous_history["orders"],
+                    "past_delivery_dates": previous_history["delivery_dates"],
                 }
                 con.execute("""INSERT INTO daily_orders (
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
@@ -1220,7 +1253,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if bucket == "hold":
             return "SECURITY HOLD — DO NOT PREPARE"
         if bucket == "needed":
-            return "CONFIRM RESIDENT BEFORE PREPARATION"
+            if order.get("past_delivery_dates", 0):
+                return "PREVIOUS DELIVERIES — CONFIRM ONCE"
+            if order.get("past_order_count", 0):
+                return "PREVIOUS ORDER DETAILS — CONFIRM ONCE"
+            return "FIRST ORDER — CONFIRM RESIDENT"
         if bucket == "ready":
             if order["customer_verified_via"] in (
                 "trusted_device", "repeat_deliveries", "paid_subscription"
@@ -1284,6 +1321,14 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                    FROM daily_order_provenance WHERE order_ref IN
                    (SELECT order_ref FROM daily_orders WHERE service_date=?)""",
                 (selected,)).fetchall()}
+            # Recompute from historic records to cover orders already placed
+            # before this UI change (including the affected 8 Dec order).
+            for row in source_rows:
+                history = previous_apartment_activity(
+                    con, row["phone"], row["building_flat"],
+                    row["created_at"], row["id"])
+                row["past_order_count"] = history["orders"]
+                row["past_delivery_dates"] = history["delivery_dates"]
 
         valid = [r for r in source_rows if r["status"] != "cancelled" and r["order_type"] != "test"]
         actionable = [r for r in valid if r["status"] != "delivered"]
@@ -1384,7 +1429,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-08.2-staff-confirmation",
+            "diagnostics_version": "2026-12-08.3-legacy-customer-history",
             "mode": ("Legacy SMS OTP testing" if otp_checkout_active()
                      else "No OTP checkout · trusted devices and staff review"),
             "widget_configured": otp_checkout_active(),

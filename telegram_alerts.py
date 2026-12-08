@@ -181,10 +181,14 @@ def send_daily_order_alert(order):
     regular = verified and order.get("customer_verified_via") in (
         "trusted_device", "repeat_deliveries", "paid_subscription"
     )
+    past_deliveries = int(order.get("past_delivery_dates") or 0)
+    past_orders = int(order.get("past_order_count") or 0)
     heading = ("SECURITY HOLD — DO NOT PREPARE" if flagged else
                "REGULAR CUSTOMER — NO CALL NEEDED" if regular else
                "CONFIRMED CUSTOMER — NO CALL NEEDED" if verified else
-               "NEW / UNKNOWN CUSTOMER — CONFIRM RESIDENT")
+               "RETURNING DELIVERY DETAILS — CONFIRM ONCE" if past_deliveries else
+               "PREVIOUS ORDER DETAILS — CONFIRM ONCE" if past_orders else
+               "FIRST ORDER — CONFIRM RESIDENT")
     message = "\n".join([
         "PureFruit | NEW DAILY ORDER — " + heading,
         "Order: " + _safe(order.get("order_ref")),
@@ -195,7 +199,13 @@ def send_daily_order_alert(order):
         "Building / Flat: " + _safe(order.get("building_flat"), 80),
         "No customer callback required. Prepare for scheduled dispatch." if verified else
         "SECURITY HOLD: independently verify the resident before any preparation." if flagged else
-        "CALL REQUIRED: independently verify mobile and apartment before preparation.",
+        ("History: " + str(past_deliveries) + " previously delivered date(s) for these "
+         "contact/apartment details. Still confirm resident once; old records alone "
+         "do not authenticate this browser.") if past_deliveries else
+        ("History: " + str(past_orders) + " earlier order(s) with these contact/"
+         "apartment details. Confirm resident once before preparation.")
+         if past_orders else
+        "FIRST ORDER: independently verify mobile and apartment before preparation.",
         "Manage: https://www.purefruit.in/staff/daily",
     ])
     return _send_text(token, chat_id, message)

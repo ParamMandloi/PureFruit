@@ -319,7 +319,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn(goodref.encode(),ready.data)
             self.assertNotIn(required.encode(),ready.data)
             needed=self.client.get("/staff?date="+self.service_date+"&verification=needed")
-            self.assertIn(b"CONFIRM RESIDENT BEFORE PREPARATION",needed.data)
+            self.assertIn(b"FIRST ORDER",needed.data)
             self.assertIn(required.encode(),needed.data)
             self.assertNotIn(goodref.encode(),needed.data)
             self.assertIn(b'name="verification"',needed.data)
@@ -403,6 +403,119 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn("read not independently confirmed",msg)
             self.assertNotIn("test-bot-secret",msg)
             self.assertNotIn("183.82.132.102",msg)
+
+
+    def test_old_regular_history_is_not_mislabelled_first_order_but_requires_confirmation(self):
+        self.open_menu()
+        with app_module.get_db() as con:
+            con.execute("""INSERT INTO daily_orders (
+                order_ref,nonce,created_at,service_date,juice,portions,unit_price,
+                total_price,delivery_slot,building_flat,updated_at,name,phone,
+                status,customer_verification)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("OLD-GENUINE-2026","old-nonce-verified",
+                 "2026-11-10T08:10:00+05:30","2026-11-10",
+                 "Mosambi",1,99,99,"morning","Tulip - 117",
+                 "2026-11-10T08:10:00+05:30","Param",
+                 "9619140077","delivered","legacy"))
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}), \
+             patch("daily_orders.send_daily_order_alert") as alert:
+            fields=self.form_fields()
+            fields["customer_name"]="Param"
+            fields["customer_mobile"]="9619140077"
+            fields["building_flat"]="Tulip 117"
+            placed=self.client.post("/order",data=fields,follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            self.assertEqual(alert.call_count,1)
+            alerted=alert.call_args.args[0]
+            self.assertEqual(alerted["past_delivery_dates"],1)
+            self.assertEqual(alerted["past_order_count"],1)
+            self.assertEqual(alerted["customer_verification"],"pending")
+            with app_module.get_db() as con:
+                status=con.execute(
+                    "SELECT customer_verification,otp_required FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+                self.assertEqual(tuple(status),("pending",0))
+            self.staff_login()
+            dashboard=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"PREVIOUS DELIVERIES",dashboard.data)
+            self.assertIn(b"CONFIRM ONCE",dashboard.data)
+            self.assertIn(b"previously delivered date(s)",dashboard.data)
+            rejected=self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":"staff-test-csrf","status":"preparing",
+                      "date":self.service_date})
+            self.assertEqual(rejected.status_code,409)
+            verified=self.client.post("/staff/daily/order/"+ref+"/customer-verification",
+                data={"csrf_token":"staff-test-csrf","action":"verify",
+                      "method":"resident_directory","confirmed":"yes"})
+            self.assertEqual(verified.status_code,302)
+            self.assertIn(b"NO FURTHER CALL",self.client.get(
+                "/staff?date="+self.service_date).data)
+            subsequent=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(subsequent.status_code,303)
+
+    def test_old_regular_history_recomputed_for_already_received_order(self):
+        self.open_menu()
+        with patch.dict(os.environ,{"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            fields=self.form_fields()
+            posted=self.client.post("/order",data=fields,follow_redirects=False)
+            self.assertEqual(posted.status_code,303)
+            ref=posted.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                con.execute("""INSERT INTO daily_orders (
+                    order_ref,nonce,created_at,service_date,juice,portions,unit_price,
+                    total_price,delivery_slot,building_flat,updated_at,name,phone,
+                    status,customer_verification)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ("OLD-RECORD-PRIOR","old-nonce-replayed",
+                     "2026-11-10T08:10:00+05:30","2026-11-10",
+                     "Pineapple",1,99,99,"morning","Tower B-1204",
+                     "2026-11-10T08:10:00+05:30","Ananya",
+                     "9876543210","delivered","legacy"))
+            self.staff_login()
+            staff=self.client.get("/staff?date="+self.service_date)
+            self.assertEqual(staff.status_code,200)
+            self.assertIn(b"PREVIOUS DELIVERIES",staff.data)
+            self.assertIn(ref.encode(),staff.data)
+
+    def test_previous_orders_not_delivered_never_auto_verify(self):
+        self.open_menu()
+        with patch.dict(os.environ,{"PUREFRUIT_ORDER_MODE":"frictionless"}), \
+             patch("daily_orders.send_daily_order_alert") as alert:
+            first=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(first.status_code,303)
+            nextreq=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
+            self.assertEqual(nextreq.status_code,303)
+            ref=nextreq.headers["Location"].rsplit("/",1)[-1]
+            self.assertEqual(alert.call_args.args[0]["past_order_count"],1)
+            self.assertEqual(alert.call_args.args[0]["past_delivery_dates"],0)
+            with app_module.get_db() as con:
+                row=con.execute("SELECT customer_verification FROM daily_orders WHERE order_ref=?",
+                                (ref,)).fetchone()
+                self.assertEqual(row["customer_verification"],"pending")
+            self.staff_login()
+            page=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"PREVIOUS ORDER DETAILS",page.data)
+
+    def test_telegram_differentiates_old_delivery_history_without_auto_trust(self):
+        from telegram_alerts import send_daily_order_alert
+        example={"order_ref":"PFD-TEST-11","delivery_slot":"afternoon",
+                 "customer_verification":"pending","risk_level":"",
+                 "name":"Customer","phone":"9999999999","juice":"Pineapple",
+                 "building_flat":"Tulip 117","portions":1,"total_price":99,
+                 "service_date":"2026-12-08",
+                 "past_order_count":3,"past_delivery_dates":2}
+        with patch.dict(os.environ,{
+            "TELEGRAM_BOT_TOKEN":"bot-key-for-tests",
+            "TELEGRAM_CHAT_ID":"-100123"}), \
+             patch("telegram_alerts._send_text",return_value=True) as sender:
+            self.assertTrue(send_daily_order_alert(example))
+            textmsg=sender.call_args.args[2]
+            self.assertIn("RETURNING DELIVERY DETAILS — CONFIRM ONCE",textmsg)
+            self.assertIn("2 previously delivered date(s)",textmsg)
+            self.assertIn("do not authenticate this browser",textmsg)
+            self.assertNotIn("NO CALL NEEDED",textmsg)
 
     def test_investigated_ip_and_browser_match_only_goes_on_review_hold(self):
         self.open_menu()
@@ -972,7 +1085,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-08.2-staff-confirmation",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -1811,7 +1924,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-08.2-staff-confirmation",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
         self.assertIn(b"No OTP checkout",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
