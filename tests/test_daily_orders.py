@@ -1686,6 +1686,37 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"result.security_hold",js.data)
         self.assertIn(b"window.alert",js.data)
 
+    def test_known_subscription_browser_cookie_is_reviewed_after_ip_change(self):
+        from daily_orders import REVIEW_SUBSCRIPTION_REF
+        import hashlib
+        token="a"*64
+        hashed=hashlib.sha256(token.encode("ascii")).hexdigest()
+        with app_module.get_db() as con:
+            con.execute("""INSERT OR REPLACE INTO customer_order_devices
+                (order_ref,device_hash,linked_at) VALUES (?,?,?)""",
+                (REVIEW_SUBSCRIPTION_REF,hashed,"2026-12-07T20:00:00+05:30"))
+        try:
+            with app.test_request_context("/api/upi/orders",
+                 headers={"Cookie":"purefruit_customer_device="+token,
+                          "User-Agent":"Changed browser signature"},
+                 environ_overrides={"REMOTE_ADDR":"198.51.100.1"}):
+                self.assertTrue(app_module.historical_review_match())
+            self.open_menu()
+            with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}):
+                self.client.set_cookie("purefruit_customer_device",token)
+                fields=self.form_fields()
+                placed=self.client.post("/order",data=fields,follow_redirects=False)
+                self.assertEqual(placed.status_code,303)
+                ref=placed.headers["Location"].rsplit("/",1)[-1]
+                with app_module.get_db() as con:
+                    row=con.execute("SELECT risk_level,risk_reason FROM daily_orders WHERE order_ref=?",
+                                    (ref,)).fetchone()
+                self.assertEqual(tuple(row),("hold","Prior investigated subscription browser"))
+                self.assertIn(b"YOUR GAME IS OVER",self.client.get(placed.headers["Location"]).data)
+        finally:
+            with app_module.get_db() as con:
+                con.execute("DELETE FROM customer_order_devices WHERE order_ref=?", (REVIEW_SUBSCRIPTION_REF,))
+
     def test_subscription_prices_and_bottle_hero_are_live(self):
         self.assertEqual(app_module.PLANS, {5: 475, 20: 1800})
         config_response = self.client.get("/api/checkout-config")
