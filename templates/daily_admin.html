@@ -144,6 +144,14 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
 {% with messages=get_flashed_messages(with_categories=true) %}
 {% for category,message in messages %}<div class="flash" role="status">{{ message }}</div>{% endfor %}
 {% endwith %}
+<section class="box" aria-label="Staff-assisted ordering" style="margin:8px 0;padding:12px;background:#e9f5ec;border-color:#b2d5bc">
+  <form method="post" action="{{ url_for('daily_start_staff_assisted') }}" class="flex" style="justify-content:space-between;align-items:center">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <div><strong>Ordering for a resident who messaged you?</strong>
+      <div class="muted">Use your usual browser to place orders for any flat. Staff-assisted orders are marked confirmed without a repeat customer call.</div></div>
+    <button type="submit" class="secondary" style="font-weight:800">Place order for customer →</button>
+  </form>
+</section>
 <section class="box" aria-label="Security readiness" style="margin:8px 0;padding:9px 12px">
   <div class="flex" style="align-items:center;justify-content:space-between;gap:8px">
     <strong>Order security</strong>
@@ -270,9 +278,10 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         <div class="confirmation-flag flag-{{ 'ready' if order.confirmation_bucket=='ready' else 'hold' if order.confirmation_bucket=='hold' else 'needed' }}">
           {{ order.confirmation_label }}
         </div>
+        {% if order.order_source == 'staff_assisted' %}<div class="customer-ok">Placed by PureFruit staff · customer's own mobile &amp; flat</div>{% endif %}
         <span class="status-chip chip-{{ order.display_state }}">{{ {'hold':'SECURITY HOLD','unconfirmed':'Verify resident','disputed':'Disputed','new':'Trusted','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
         {% if order.confirmation_bucket == 'ready' %}
-        <div class="customer-ok">✓ {{ 'Returning regular · trusted browser and same flat' if order.customer_verified_via == 'trusted_device' else 'Regular · multiple past doorstep deliveries' if order.customer_verified_via == 'repeat_deliveries' else 'Regular · previously paid and confirmed subscription' if order.customer_verified_via == 'paid_subscription' else 'Confirmed by staff · no need to call again for this order' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'Previously SMS confirmed' }}</div>
+        <div class="customer-ok">✓ {{ 'Staff placed on customer's request · no callback needed' if order.customer_verified_via == 'staff_assisted' else 'Returning regular · trusted browser and same flat' if order.customer_verified_via == 'trusted_device' else 'Regular · multiple past doorstep deliveries' if order.customer_verified_via == 'repeat_deliveries' else 'Regular · previously paid and confirmed subscription' if order.customer_verified_via == 'paid_subscription' else 'Confirmed by staff · no need to call again for this order' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'Previously SMS confirmed' }}</div>
         {% elif order.customer_verification == 'disputed' %}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
