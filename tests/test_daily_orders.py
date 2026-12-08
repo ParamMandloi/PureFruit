@@ -11,6 +11,8 @@ TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["DATABASE_PATH"] = os.path.join(TEMP_DIR.name, "orders.sqlite")
 os.environ["SECRET_KEY"] = "test-secret-not-for-production"
 os.environ["ADMIN_PASSWORD"] = "staff-test-password"
+# Legacy provider tests explicitly exercise OTP mode; production defaults to no OTP.
+os.environ["PUREFRUIT_ORDER_MODE"] = "otp"
 os.environ.pop("TELEGRAM_BOT_TOKEN", None)
 os.environ.pop("TELEGRAM_CHAT_ID", None)
 
@@ -105,7 +107,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertEqual(orders[0]["building_flat"], "Tower B / 1204")
         thanks = self.client.get(response.headers["Location"])
         self.assertIn(b"Order request received", thanks.data)
-        self.assertIn(b"Not yet confirmed for delivery", thanks.data)
+        self.assertIn(b"Thank you for ordering!", thanks.data)
         self.assertEqual(orders[0]["customer_verification"], "pending")
         with app_module.get_db() as con:
             self.assertEqual(con.execute(
@@ -121,6 +123,96 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"Ordering as", again.data)
         self.assertIn(b"Ananya Sharma", again.data)
         self.assertIn(b'value="9876543210"', again.data)
+
+
+    def test_default_frictionless_first_order_has_no_sms_and_needs_staff_review(self):
+        self.open_menu()
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless",
+                                     "MSG91_AUTH_KEY":"test-authkey",
+                                     "MSG91_WIDGET_ID":"test-widget"}), patch("daily_orders.requests.post") as send:
+            fields=self.form_fields()
+            self.assertIn(b"No OTP or advance payment required",self.client.get("/order").data)
+            placed=self.client.post("/order",data=fields,follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            self.assertEqual(send.call_count,0)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            thanks=self.client.get(placed.headers["Location"])
+            self.assertIn(b"Thank you for ordering!",thanks.data)
+            self.assertNotIn(b"Enter SMS verification code",thanks.data)
+            self.assertNotIn(b"Resend SMS code",thanks.data)
+            self.assertNotIn(b"YOUR GAME IS OVER",thanks.data)
+            with app_module.get_db() as con:
+                row=con.execute(
+                    "SELECT otp_required,customer_verification,risk_level FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+                self.assertEqual(tuple(row),(0,"pending",""))
+            self.staff_login()
+            self.assertEqual(self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":"staff-test-csrf","status":"preparing",
+                      "date":self.service_date}).status_code,409)
+            confirmed=self.client.post("/staff/daily/order/"+ref+"/customer-verification",
+                data={"csrf_token":"staff-test-csrf","action":"verify","method":"phone_call",
+                      "confirmed":"yes"})
+            self.assertEqual(confirmed.status_code,302)
+            with app_module.get_db() as con:
+                saved=con.execute(
+                    "SELECT verified_at,expires_at FROM daily_verified_devices WHERE phone=?",
+                    ("9876543210",)).fetchone()
+                self.assertIsNotNone(saved)
+                self.assertGreater((datetime.fromisoformat(saved["expires_at"])-
+                                    datetime.fromisoformat(saved["verified_at"])).days,170)
+            newfields=self.form_fields()
+            reordered=self.client.post("/order",data=newfields,follow_redirects=False)
+            nextref=reordered.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                returned=con.execute(
+                    "SELECT customer_verification,customer_verified_via,otp_required FROM daily_orders WHERE order_ref=?",
+                    (nextref,)).fetchone()
+                self.assertEqual(tuple(returned),("verified","trusted_device",0))
+            self.assertEqual(send.call_count,0)
+
+    def test_investigated_ip_and_browser_match_only_goes_on_review_hold(self):
+        self.open_menu()
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            fields=self.form_fields()
+            ua=("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36")
+            req=self.client.post("/order",data=fields,follow_redirects=False,
+                environ_overrides={"REMOTE_ADDR":"183.82.132.102","HTTP_USER_AGENT":ua})
+            self.assertEqual(req.status_code,303)
+            ref=req.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                order=con.execute(
+                    "SELECT risk_level,customer_verification,risk_reason FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+            self.assertEqual(order["risk_level"],"hold")
+            self.assertEqual(order["customer_verification"],"pending")
+            self.assertEqual(order["risk_reason"],"Investigated IP and browser combination")
+            thanks=self.client.get(req.headers["Location"])
+            self.assertIn(b"YOUR GAME IS OVER",thanks.data)
+            self.assertNotIn(b"A CYBER COMPLAINT IS ALREADY FILED",thanks.data)
+            self.assertNotIn(b"Optional UPI payment",thanks.data)
+            self.staff_login()
+            staff=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"SECURITY HOLD",staff.data)
+            self.assertIn(b"Investigated IP and browser combination",staff.data)
+            self.assertEqual(self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":"staff-test-csrf","status":"preparing",
+                      "date":self.service_date}).status_code,409)
+
+    def test_same_ip_but_different_browser_not_automatically_flagged(self):
+        self.open_menu()
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            fields=self.form_fields()
+            placed=self.client.post("/order",data=fields,follow_redirects=False,
+                environ_overrides={"REMOTE_ADDR":"183.82.132.102",
+                                   "HTTP_USER_AGENT":"Another browser on a shared network"})
+            self.assertEqual(placed.status_code,303)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                row=con.execute("SELECT risk_level FROM daily_orders WHERE order_ref=?",
+                                (ref,)).fetchone()
+                self.assertEqual(row["risk_level"],"")
 
     def test_customer_can_forget_cookie_without_erasing_orders(self):
         self.open_menu()
@@ -646,14 +738,14 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-07.6-msg91-redacted",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-08.1-frictionless",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
     def test_first_order_explains_otp_and_non_active_provider_to_customers(self):
         self.open_menu()
         not_ready = self.client.get("/order")
-        self.assertIn(b"SMS OTP is not active on this site yet", not_ready.data)
+        self.assertIn(b"No OTP or advance payment required", not_ready.data)
         self.assertIn(b"Your request will be held", not_ready.data)
         with patch.dict(os.environ, {
             "MSG91_AUTH_KEY": "test-authkey",
@@ -662,7 +754,7 @@ class DailyOrdersTest(unittest.TestCase):
         }):
             ready = self.client.get("/order")
             self.assertIn(b"OTP is needed only the first time", ready.data)
-            self.assertIn(b"won't need OTP for 90 days", ready.data)
+            self.assertIn(b"six-digit code entry screen", ready.data)
 
     def test_sms_otp_input_always_visible_when_requested_and_autofill_progressive(self):
         self.open_menu()
@@ -1069,7 +1161,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(tuple(row), (0, "verified", "trusted_device"))
             self.assertEqual(audit["action"], "verify")
             thanks = self.client.get(second.headers["Location"])
-            self.assertIn(b"no new OTP needed", thanks.data)
+            self.assertIn(b"previously confirmed browser", thanks.data)
             self.assertNotIn(b"Confirm your first order with an SMS code", thanks.data)
 
     def test_change_of_verified_flat_requires_new_otp(self):
@@ -1485,7 +1577,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-07.6-msg91-redacted",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-08.1-frictionless",page.data)
         self.assertIn(b"Phone-call verification only",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
