@@ -76,6 +76,12 @@
   async function jsonPost(path,data){
     const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},credentials:'same-origin',body:JSON.stringify(data)});
     const result=await response.json().catch(()=>({}));
+    if(!response.ok && result.security_hold){
+      // The exact historical network+browser signal triggered a security review.
+      // This is not a statement about the visitor's personal identity.
+      window.alert(result.error||'Unusual ordering activity detected. Please contact PureFruit.');
+      throw new Error('Request held for security review. Contact PureFruit if this is a genuine order.');
+    }
     if(!response.ok&&response.status!==202)throw new Error(result.error||'Something went wrong. Please try again.');
     return result;
   }

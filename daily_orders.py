@@ -5,6 +5,7 @@ This feature owns separate tables. Historical subscription records are not touch
 import hashlib
 import hmac
 import io
+import ipaddress
 import os
 import re
 import secrets
@@ -29,7 +30,11 @@ JUICES = {
 WEEKDAY_MENU = ("Mosambi", "ABC", "Pineapple", "Orange", "ABC")
 SLOTS = {"morning": "8–9 AM", "afternoon": "4–5 PM"}
 STATUSES = ("new", "preparing", "delivered", "cancelled")
-VERIFICATION_METHODS = {"phone_call": "Phone call"}
+VERIFICATION_METHODS = {
+    "phone_call": "Resident callback and address check",
+    "resident_directory": "Verified society resident contact",
+    "doorstep": "Confirmed delivery at doorstep",
+}
 MAX_DAILY_ORDERS = 1000
 COOKIE_NAME = "purefruit_daily_device"
 COOKIE_AGE = 180 * 24 * 3600
@@ -37,7 +42,20 @@ OTP_EXPIRY_MINUTES = 5
 OTP_RESEND_SECONDS = 60
 OTP_MAX_SENDS = 3
 OTP_MAX_ATTEMPTS = 5
-TRUST_DAYS = 90
+TRUST_DAYS = 90  # Legacy OTP trust; new staff-confirmed browsers use 180 days.
+STAFF_TRUST_DAYS = 180
+# SHA-256 of an investigated IP + "|" + browser UA combination, not a personal
+# identity. Match only both together and HOLD for review; never accuse or ban
+# an entire shared IP or generic Android browser signature.
+REVIEW_IP_UA_DIGEST = "08f9e6015e4e6da5ecab05fd9878d548e2885ed88eba1659c61fbff543032516"
+# Subscription checkout tied to the same investigated browser/network cluster.
+REVIEW_SUBSCRIPTION_REF = "PF-261207-306BE1C59BB7"
+
+
+def otp_checkout_active():
+    """Disabled by default. Legacy opt-in exists for regression/rollback only."""
+    return (os.getenv("PUREFRUIT_ORDER_MODE", "frictionless").strip().lower()
+            == "otp" and sms_otp_enabled())
 
 
 def msg91_widget_enabled():
@@ -387,6 +405,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ("otp_provider", "TEXT NOT NULL DEFAULT 'sendotp'"),
             ("otp_widget_req_id", "TEXT"),
             ("otp_send_error", "TEXT NOT NULL DEFAULT ''"),
+            ("risk_level", "TEXT NOT NULL DEFAULT ''"),
+            ("risk_reason", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in columns:
                 con.execute(f"ALTER TABLE daily_orders ADD COLUMN {col} {specification}")
@@ -423,6 +443,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             network_tag TEXT NOT NULL,
             agent_tag TEXT NOT NULL
         )""")
+        provenance_cols = {c[1] for c in con.execute("PRAGMA table_info(daily_order_provenance)")}
+        if "device_hash" not in provenance_cols:
+            con.execute("ALTER TABLE daily_order_provenance ADD COLUMN device_hash TEXT")
         con.execute("CREATE INDEX IF NOT EXISTS daily_order_provenance_time_idx ON daily_order_provenance(created_at)")
         con.execute("""CREATE TABLE IF NOT EXISTS daily_order_verification_audit (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -460,6 +483,33 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         return hmac.new(str(app.secret_key).encode("utf-8"),
                         ("purefruit-profile:" + normalized).encode("utf-8"),
                         hashlib.sha256).hexdigest()
+
+    def request_public_ip():
+        """Best-effort public origin IP for REVIEW only, never as identity proof.
+
+        Railway terminates TLS upstream, so remote_addr may be a private proxy.
+        Use the closest public X-Forwarded-For hop only on Railway; headers can
+        be spoofed and MUST NEVER alone automatically verify or deny a person.
+        """
+        def parsed(value):
+            try:
+                item = ipaddress.ip_address(str(value).strip())
+                return str(item) if item.is_global else ""
+            except ValueError:
+                return ""
+        direct = parsed(request.remote_addr)
+        if direct:
+            return direct
+        if os.getenv("RAILWAY_ENVIRONMENT_NAME"):
+            hops = [parsed(p) for p in request.headers.get("X-Forwarded-For", "").split(",")]
+            return next((p for p in reversed(hops) if p), "")
+        return ""
+
+    def investigated_signature_match(public_ip, agent):
+        if not public_ip or not agent:
+            return False
+        digest = hashlib.sha256((public_ip + "|" + agent).encode("utf-8")).hexdigest()
+        return hmac.compare_digest(digest, REVIEW_IP_UA_DIGEST)
 
     def device_trust_active(con, fingerprint, phone, name, location, at):
         verified = con.execute(
@@ -602,10 +652,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             return None
         hashed = hashlib.sha256(raw.encode("ascii")).hexdigest()
         with get_db() as con:
-            if sms_otp_enabled():
-                # Unverified, pre-existing saved details are never trusted or
-                # prefilled as verified customers. This table is populated only
-                # after a successful SMS OTP challenge.
+            if otp_checkout_active():
+                # The optional legacy OTP checkout only prefills previously
+                # provider-verified devices.
                 row = con.execute(
                     """SELECT display_name AS name, phone, display_flat AS building_flat
                        FROM daily_verified_devices
@@ -614,6 +663,14 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (hashed, now_ist().isoformat(timespec="seconds"))
                 ).fetchone()
                 return dict(row) if row else None
+            known = con.execute(
+                """SELECT display_name AS name, phone, display_flat AS building_flat
+                   FROM daily_verified_devices
+                   WHERE device_hash=? AND expires_at>?
+                   ORDER BY verified_at DESC LIMIT 1""",
+                (hashed, now_ist().isoformat(timespec="seconds"))).fetchone()
+            if known:
+                return dict(known)
             row = con.execute(
                 """SELECT c.id, c.name, c.phone
                    FROM daily_customer_devices d JOIN daily_customers c ON c.id=d.customer_id
@@ -680,7 +737,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         response = app.make_response((render_template(
             "daily.html", csrf=csrf_token(), nonce=nonce,
             options=options, menu=selected, customer=customer,
-            otp_ready=sms_otp_enabled(),
+            otp_ready=otp_checkout_active(),
             image=JUICES.get(selected["juice"], ""), error=error,
             limit=MAX_DAILY_ORDERS
         ), status))
@@ -731,8 +788,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         # request.remote_addr may be a gateway address behind Railway. Never
         # accept a caller-supplied forwarded IP header as evidence of identity.
         device_tag = fingerprint[:16]
-        network_tag = origin_tag("network", request.remote_addr)
-        agent_tag = origin_tag("agent", request.headers.get("User-Agent", "")[:256])
+        public_ip = request_public_ip()
+        agent = request.headers.get("User-Agent", "")[:256]
+        network_tag = origin_tag("network", public_ip or request.remote_addr)
+        agent_tag = origin_tag("agent", agent)
+        investigated_match = investigated_signature_match(public_ip, agent)
 
         try:
             with get_db() as con:
@@ -755,7 +815,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 # A repeated browser cannot rapidly submit orders for many
                 # unrelated residents; no device trust or identity is implied.
                 recent_cutoff = (now_ist() - timedelta(hours=1)).isoformat(timespec="seconds")
-                if sms_otp_enabled():
+                if otp_checkout_active():
                     recent_phone = con.execute(
                         """SELECT COUNT(*) FROM daily_orders
                            WHERE phone=? AND otp_required=1 AND created_at>=?
@@ -763,10 +823,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         (phone, recent_cutoff)).fetchone()[0]
                     if recent_phone >= 3:
                         return render_form("Too many recent requests for this mobile. Please contact PureFruit.", 429)
-                trusted_returning = bool(
-                    sms_otp_enabled()
-                    and device_trust_active(con, fingerprint, phone, name, location, stamp)
-                )
+                trusted_returning = device_trust_active(
+                    con, fingerprint, phone, name, location, stamp)
                 recent_orders = con.execute(
                     """SELECT COUNT(*) FROM daily_order_provenance p
                        JOIN daily_orders o ON o.order_ref=p.order_ref
@@ -775,6 +833,49 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (device_tag, recent_cutoff)).fetchone()[0]
                 if recent_orders >= 3:
                     return render_form("Too many orders from this browser. Please contact PureFruit to confirm your order.", 429)
+                recent_flats = [r["building_flat"].strip().casefold() for r in con.execute(
+                    """SELECT o.building_flat FROM daily_orders o
+                       JOIN daily_order_provenance p ON p.order_ref=o.order_ref
+                       WHERE p.device_tag=? AND o.created_at>=?
+                       AND o.deleted_at IS NULL AND o.order_type='actual'""",
+                    (device_tag, recent_cutoff))]
+                old_subscription_cookie = request.cookies.get("purefruit_customer_device", "")
+                known_subscription_device = False
+                if re.fullmatch(r"[0-9a-f]{64}", old_subscription_cookie):
+                    subscription_device_hash = hashlib.sha256(
+                        old_subscription_cookie.encode("ascii")).hexdigest()
+                    known_subscription_device = bool(con.execute(
+                        """SELECT 1 FROM customer_order_devices
+                           WHERE device_hash=? AND order_ref=? LIMIT 1""",
+                        (subscription_device_hash, REVIEW_SUBSCRIPTION_REF)).fetchone())
+                known_disputed_device = bool(con.execute(
+                    """SELECT 1 FROM daily_orders o
+                       JOIN daily_order_provenance p ON p.order_ref=o.order_ref
+                       WHERE p.device_tag=? AND o.customer_verification='disputed'
+                       AND o.created_at>=? LIMIT 1""",
+                    (device_tag, (now_ist()-timedelta(days=30)).isoformat(timespec="seconds"))
+                ).fetchone())
+                # A shared home network or UA is not evidence of the caller's
+                # identity. Risk signals only HOLD orders for independent review.
+                conflicting_address = bool(con.execute(
+                    """SELECT 1 FROM daily_orders
+                       WHERE lower(trim(building_flat))=lower(trim(?)) AND phone!=?
+                         AND customer_verification='verified'
+                         AND status='delivered' AND deleted_at IS NULL LIMIT 1""",
+                    (location, phone)).fetchone())
+                risk_reason = (
+                    "Investigated IP and browser combination" if investigated_match
+                    else "Prior investigated subscription browser" if known_subscription_device
+                    else "Previously disputed browser" if known_disputed_device
+                    else "Same browser ordering for unrelated flats"
+                        if len(set(recent_flats + [location.casefold()])) >= 3
+                    else "New mobile for a previously verified apartment"
+                        if conflicting_address else ""
+                )
+                risk_hold = bool(risk_reason)
+                # Do not auto-confirm even a known device when a new red flag
+                # arises; staff can clear the hold after independent checking.
+                trusted_returning = trusted_returning and not risk_hold
 
                 con.execute(
                     """INSERT INTO daily_customers(phone,name,created_at,last_seen_at)
@@ -800,24 +901,26 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "customer_verification": "verified" if trusted_returning else "pending",
                     "customer_verified_at": stamp if trusted_returning else None,
                     "customer_verified_via": "trusted_device" if trusted_returning else None,
-                    "otp_required": int(sms_otp_enabled() and not trusted_returning),
+                    "otp_required": int(otp_checkout_active() and not trusted_returning),
                     "otp_provider": "widget" if msg91_widget_enabled() else "sendotp",
+                    "risk_level": "hold" if risk_hold else "",
+                    "risk_reason": risk_reason,
                 }
                 con.execute("""INSERT INTO daily_orders (
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
                     total_price, delivery_slot, building_flat, name, phone, customer_id,
                     updated_at, customer_verification, customer_verified_at,
-                    customer_verified_via, otp_required, otp_provider
+                    customer_verified_via, otp_required, otp_provider, risk_level, risk_reason
                 ) VALUES (
                     :order_ref, :nonce, :created_at, :service_date, :juice, :portions, :unit_price,
                     :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id,
                     :updated_at, :customer_verification, :customer_verified_at,
-                    :customer_verified_via, :otp_required, :otp_provider
+                    :customer_verified_via, :otp_required, :otp_provider, :risk_level, :risk_reason
                 )""", order)
                 con.execute("""INSERT INTO daily_order_provenance
-                    (order_ref, created_at, device_tag, network_tag, agent_tag)
-                    VALUES (?, ?, ?, ?, ?)""",
-                    (ref, stamp, device_tag, network_tag, agent_tag))
+                    (order_ref, created_at, device_tag, network_tag, agent_tag, device_hash)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (ref, stamp, device_tag, network_tag, agent_tag, fingerprint))
                 con.execute("DELETE FROM daily_verified_devices WHERE expires_at<=?", (stamp,))
                 if trusted_returning:
                     con.execute("""INSERT INTO daily_order_verification_audit
@@ -884,6 +987,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             csrf=csrf_token(), payment_address=upi_payee_address,
             pay_mobile_number="9619140077",
             same_order_browser=same_order_browser(order_ref),
+            otp_checkout_active=otp_checkout_active(),
         ))
         response.headers["Cache-Control"] = "private, no-store"
         return response
@@ -1013,6 +1117,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         """Staff-facing state, not an assertion of bank credit."""
         if order["customer_verification"] == "disputed":
             return "disputed"
+        if order.get("risk_level") == "hold" and order["customer_verification"] != "verified":
+            return "hold"
         if order["customer_verification"] == "pending" and order["status"] not in ("delivered", "cancelled"):
             return "unconfirmed"
         if order["status"] == "delivered":
@@ -1046,7 +1152,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if slot_filter not in ("all", "morning", "afternoon"):
             slot_filter = "all"
         state_filter = request.args.get("state", "all")
-        if state_filter not in ("all", "new", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
+        if state_filter not in ("all", "new", "hold", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
             state_filter = "all"
         try:
             page_number = max(1, int(request.args.get("page", "1")))
@@ -1081,7 +1187,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 (selected,)).fetchall()}
 
         valid = [r for r in source_rows if r["status"] != "cancelled" and r["order_type"] != "test"]
-        status_counts = {key: 0 for key in ("new", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered")}
+        status_counts = {key: 0 for key in ("new", "hold", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered")}
         for row in valid:
             state = order_state(row)
             if state in status_counts:
@@ -1093,28 +1199,32 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             # Only actual, customer-verified, undelivered orders enter the
             # production tally. This remains independent of payment status.
             "prepare_portions": sum(r["portions"] for r in valid
-                if r["customer_verification"] == "verified"
+                if r["customer_verification"] == "verified" and r["risk_level"] != "hold"
                 and r["status"] not in ("delivered", "cancelled")),
             "verified_portions": sum(r["portions"] for r in valid
                 if r["customer_verification"] == "verified"),
             "pending_portions": sum(r["portions"] for r in valid
                 if r["customer_verification"] in ("pending", "legacy")),
+            "risk_hold": sum(r["risk_level"] == "hold" for r in valid),
             "otp_send_failed": sum(1 for r in valid
-                if r["otp_required"] and r["customer_verification"] == "pending"
+                if otp_checkout_active() and r["otp_required"]
+                and r["customer_verification"] == "pending"
                 and r["otp_send_state"] == "failed"),
             "value": sum(r["total_price"] for r in valid),
             "unpaid": sum(r["payment_status"] != "paid" for r in valid),
-            "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy") and r["status"] not in ("delivered", "cancelled") for r in valid),
+            "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy")
+                 and r["risk_level"] != "hold"
+                 and r["status"] not in ("delivered", "cancelled") for r in valid),
             "disputed": sum(r["customer_verification"] == "disputed" for r in valid),
             "reported": sum(r["payment_status"] == "pending_verification" for r in valid),
             "morning": sum(r["portions"] for r in valid if r["delivery_slot"] == "morning"),
             "afternoon": sum(r["portions"] for r in valid if r["delivery_slot"] == "afternoon"),
             "prepare_morning": sum(r["portions"] for r in valid
                 if r["delivery_slot"] == "morning" and r["customer_verification"] == "verified"
-                and r["status"] not in ("delivered", "cancelled")),
+                and r["risk_level"] != "hold" and r["status"] not in ("delivered", "cancelled")),
             "prepare_afternoon": sum(r["portions"] for r in valid
                 if r["delivery_slot"] == "afternoon" and r["customer_verification"] == "verified"
-                and r["status"] not in ("delivered", "cancelled")),
+                and r["risk_level"] != "hold" and r["status"] not in ("delivered", "cancelled")),
         }
         for row in source_rows:
             row["display_state"] = order_state(row)
@@ -1128,7 +1238,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                      and row["display_state"] == state_filter))
         ]
         if view == "active":
-            priority = {"unconfirmed": 0, "disputed": 1, "new": 2, "reported": 3,
+            priority = {"hold": 0, "unconfirmed": 1, "disputed": 2, "new": 3, "reported": 4,
                         "preparing": 4, "paid": 5, "delivered": 6, "cancelled": 7}
             filtered.sort(key=lambda row: (
                 priority.get(row["display_state"], 6),
@@ -1157,11 +1267,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-07.6-msg91-redacted",
-            "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
-                     else "Legacy SendOTP configured" if sms_otp_enabled()
-                     else "Phone-call verification only — OTP not configured"),
-            "widget_configured": msg91_widget_enabled(),
+            "diagnostics_version": "2026-12-08.1-frictionless",
+            "mode": ("Legacy SMS OTP testing" if otp_checkout_active()
+                     else "No OTP checkout · trusted devices and staff review"),
+            "widget_configured": otp_checkout_active(),
             "secure_cookies": bool(app.config.get("SESSION_COOKIE_SECURE")),
             "secret_configured": (
                 bool(os.getenv("SECRET_KEY", "").strip())
@@ -1259,17 +1368,40 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 abort(404)
             if existing["status"] == "cancelled" and action == "verify":
                 abort(409, description="Cancelled orders cannot be verified for delivery.")
-            if action == "verify" and existing["otp_required"]:
-                abort(409, description="SMS OTP is required for this order. Staff cannot bypass it.")
+            if action == "verify" and existing["otp_required"] and otp_checkout_active():
+                abort(409, description="SMS OTP remains required in legacy testing mode.")
             if action == "dispute":
                 con.execute("""UPDATE daily_orders SET customer_verification='disputed',
                     customer_disputed_at=?,customer_verified_at=NULL,customer_verified_via=NULL,
+                    risk_level='hold',risk_reason=CASE WHEN risk_reason=''
+                        THEN 'Staff flagged disputed order' ELSE risk_reason END,
                     updated_at=? WHERE order_ref=?""", (stamp, stamp, order_ref))
             else:
                 con.execute("""UPDATE daily_orders SET customer_verification='verified',
                     customer_verified_at=?,customer_verified_via=?,
-                    customer_disputed_at=NULL,updated_at=? WHERE order_ref=?""",
+                    customer_disputed_at=NULL,risk_level='',risk_reason='',updated_at=?
+                    WHERE order_ref=?""",
                     (stamp, method, stamp, order_ref))
+                # Store trust ONLY after staff actually checks the customer
+                # and apartment relationship. A typed phone or prior order
+                # never establishes trust on its own.
+                provenance = con.execute(
+                    "SELECT device_hash FROM daily_order_provenance WHERE order_ref=?",
+                    (order_ref,)).fetchone()
+                device_hash = provenance["device_hash"] if provenance else None
+                if (isinstance(device_hash, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", device_hash)):
+                    expiry = (now_ist() + timedelta(days=STAFF_TRUST_DAYS)).isoformat(timespec="seconds")
+                    con.execute("""INSERT INTO daily_verified_devices
+                        (device_hash,phone,profile_hash,display_name,display_flat,verified_at,expires_at)
+                        VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(device_hash,phone,profile_hash) DO UPDATE SET
+                          display_name=excluded.display_name,
+                          display_flat=excluded.display_flat,
+                          verified_at=excluded.verified_at,expires_at=excluded.expires_at""",
+                        (device_hash, existing["phone"],
+                         customer_profile_hash(existing["name"],existing["building_flat"]),
+                         existing["name"],existing["building_flat"],stamp,expiry))
             con.execute("""INSERT INTO daily_order_verification_audit
                 (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
                 (order_ref, stamp, action, method if action == "verify" else ""))
@@ -1292,7 +1424,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             if not existing:
                 abort(404)
             if new_status in ("preparing", "delivered") and existing["customer_verification"] != "verified":
-                abort(409, description="Confirm the customer by SMS OTP (or phone for older orders) before dispatch.")
+                abort(409, description="Independently confirm the resident and apartment before dispatch.")
             cur = con.execute(
                 """UPDATE daily_orders SET status=?,updated_at=? WHERE order_ref=?
                    AND deleted_at IS NULL""",

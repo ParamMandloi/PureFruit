@@ -176,9 +176,10 @@ def send_daily_order_alert(order):
         return False
     label = {"morning": "8–9:30 AM", "afternoon": "4–5:30 PM"}.get(
         order.get("delivery_slot"), "Unknown slot")
-    verified = order.get("customer_verification") == "verified"
+    flagged = order.get("risk_level") == "hold"
+    verified = order.get("customer_verification") == "verified" and not flagged
     message = "\n".join([
-        "PureFruit | NEW DAILY ORDER — " + ("CUSTOMER VERIFIED" if verified else "VERIFY CUSTOMER BEFORE DISPATCH"),
+        "PureFruit | NEW DAILY ORDER — " + ("SECURITY HOLD — REVIEW" if flagged else "TRUSTED — PREPARE" if verified else "VERIFY NEW RESIDENT"),
         "Order: " + _safe(order.get("order_ref")),
         "Juice: " + _safe(order.get("juice")) + " · " + _safe(order.get("portions")) + " portions",
         "Customer: " + _safe(order.get("name"), 70) + " | Mobile: " + _safe(order.get("phone"), 20),
@@ -186,7 +187,8 @@ def send_daily_order_alert(order):
         "Date: " + _safe(order.get("service_date")) + " · " + label,
         "Building / Flat: " + _safe(order.get("building_flat"), 80),
         "Customer verified; prepare for scheduled dispatch." if verified else
-        "Hold preparation until customer verifies SMS OTP or completes a staff phone call.",
+        "SECURITY HOLD: independently verify the resident before any preparation." if flagged else
+        "New or unfamiliar customer: verify resident and apartment before preparation.",
         "Manage: https://www.purefruit.in/staff/daily",
     ])
     return _send_text(token, chat_id, message)
