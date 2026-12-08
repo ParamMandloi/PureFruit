@@ -112,13 +112,13 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
         {% if otp_ready %}
         <p class="note" role="status">Legacy SMS verification is enabled for testing. Payment is optional.</p>
         {% else %}
-        <p class="note" role="status"><strong>No OTP or advance payment required.</strong> Known customers using their trusted browser are confirmed automatically. Our team may call to confirm a first-time order or unfamiliar apartment before making the juice.</p>
+        <p class="note"><strong>No OTP or advance payment needed.</strong> We may call to confirm your order.</p>
         {% endif %}
       </form>
       {% if customer %}
       <form action="{{ url_for('forget_daily_customer') }}" method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
-        <button class="forget" type="submit">Forget saved details on this device</button>
+        <button class="forget" type="submit">Clear saved details</button>
       </form>
       {% endif %}
       {% else %}
