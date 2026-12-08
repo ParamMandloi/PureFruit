@@ -1190,6 +1190,31 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             return "preparing"
         return "new"
 
+    def customer_confirmation_bucket(order):
+        """Independent of fulfillment and payment: staff action required?"""
+        if (order["customer_verification"] == "disputed"
+                or order["risk_level"] == "hold"):
+            return "hold"
+        if order["customer_verification"] == "verified":
+            return "ready"
+        if order["status"] in ("cancelled", "delivered"):
+            return "closed"
+        return "needed"
+
+    def customer_confirmation_label(order):
+        bucket = customer_confirmation_bucket(order)
+        if bucket == "hold":
+            return "SECURITY HOLD — DO NOT PREPARE"
+        if bucket == "needed":
+            return "CONFIRM RESIDENT BEFORE PREPARATION"
+        if bucket == "ready":
+            if order["customer_verified_via"] in (
+                "trusted_device", "repeat_deliveries", "paid_subscription"
+            ):
+                return "REGULAR CUSTOMER — NO CONFIRMATION NEEDED"
+            return "CONFIRMED CUSTOMER — NO FURTHER CALL"
+        return "COMPLETED / CLOSED"
+
     @app.get("/staff/daily")
     @app.get("/staff")
     @staff_only
@@ -1211,6 +1236,9 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         state_filter = request.args.get("state", "all")
         if state_filter not in ("all", "new", "hold", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
             state_filter = "all"
+        verification_filter = request.args.get("verification", "all")
+        if verification_filter not in ("all", "ready", "needed", "hold"):
+            verification_filter = "all"
         try:
             page_number = max(1, int(request.args.get("page", "1")))
         except ValueError:
@@ -1244,6 +1272,11 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 (selected,)).fetchall()}
 
         valid = [r for r in source_rows if r["status"] != "cancelled" and r["order_type"] != "test"]
+        actionable = [r for r in valid if r["status"] != "delivered"]
+        verification_counts = {
+            group: sum(customer_confirmation_bucket(r) == group for r in actionable)
+            for group in ("ready","needed","hold")
+        }
         status_counts = {key: 0 for key in ("new", "hold", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered")}
         for row in valid:
             state = order_state(row)
@@ -1262,7 +1295,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 if r["customer_verification"] == "verified"),
             "pending_portions": sum(r["portions"] for r in valid
                 if r["customer_verification"] in ("pending", "legacy")),
-            "risk_hold": sum(r["risk_level"] == "hold" for r in valid),
+            "risk_hold": verification_counts["hold"],
+            "regular_ready": sum(
+                customer_confirmation_bucket(r) == "ready"
+                and r["customer_verified_via"] in (
+                    "trusted_device","repeat_deliveries","paid_subscription")
+                for r in actionable
+            ),
+            "confirmation_ready": verification_counts["ready"],
+            "confirmation_needed": verification_counts["needed"],
             "otp_send_failed": sum(1 for r in valid
                 if otp_checkout_active() and r["otp_required"]
                 and r["customer_verification"] == "pending"
@@ -1285,10 +1326,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         }
         for row in source_rows:
             row["display_state"] = order_state(row)
+            row["confirmation_bucket"] = customer_confirmation_bucket(row)
+            row["confirmation_label"] = customer_confirmation_label(row)
             row["provenance"] = provenance.get(row["order_ref"], {})
         filtered = [
             row for row in source_rows
             if (slot_filter == "all" or row["delivery_slot"] == slot_filter)
+            and (verification_filter == "all"
+                 or (row["confirmation_bucket"] == verification_filter
+                     and row["status"] not in ("delivered","cancelled")))
             and (state_filter == "all"
                  or (state_filter == "test" and row["order_type"] == "test")
                  or (state_filter != "test" and row["order_type"] != "test"
@@ -1324,7 +1370,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-08.1-frictionless",
+            "diagnostics_version": "2026-12-08.2-staff-confirmation",
             "mode": ("Legacy SMS OTP testing" if otp_checkout_active()
                      else "No OTP checkout · trusted devices and staff review"),
             "widget_configured": otp_checkout_active(),
@@ -1343,6 +1389,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             page_number=page_number, total_pages=total_pages,
             total_filtered=total_filtered, per_page=per_page,
             limit=MAX_DAILY_ORDERS, otp_security=otp_security,
+            verification_filter=verification_filter, verification_counts=verification_counts,
             public_url=url_for("daily_order_page", _external=True)
         )
 
