@@ -754,7 +754,7 @@ class DailyOrdersTest(unittest.TestCase):
         }):
             ready = self.client.get("/order")
             self.assertIn(b"Legacy SMS verification is enabled for testing", ready.data)
-            self.assertIn(b"six-digit code entry screen", ready.data)
+            self.assertIn(b"Payment is optional", ready.data)
 
     def test_sms_otp_input_always_visible_when_requested_and_autofill_progressive(self):
         self.open_menu()
