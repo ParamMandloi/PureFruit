@@ -591,6 +591,7 @@ def create_upi_order():
                 ((now_ist()-timedelta(days=30)).isoformat(timespec="seconds"),))
         return jsonify(security_hold=True, error=(
             "YOUR GAME IS OVER. Suspicious ordering activity has been detected and recorded. "
+            "We will be filing a cyber fraud complaint shortly. "
             "This request is blocked for security review. If this is a genuine order, contact PureFruit."
         )), 403
     # Prevent duplicate checkouts from the same recognized customer browser.
