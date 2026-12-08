@@ -17,7 +17,8 @@ import qrcode
 import requests
 from flask import abort, flash, redirect, render_template, request, session, url_for, send_file
 
-from telegram_alerts import send_daily_order_alert, send_daily_payment_report
+from telegram_alerts import (send_daily_order_alert, send_daily_payment_report,
+                             send_investigated_activity_alert)
 
 JUICES = {
     "ABC": "fruit/abc.webp",
@@ -998,6 +999,19 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ref = old["order_ref"]
         else:
             send_daily_order_alert(order)
+            # Dedicated real-time alert only for exact previously investigated
+            # signals, not every security hold or a shared IP/browser alone.
+            if order["risk_reason"] in (
+                "Investigated IP and browser combination",
+                "Prior investigated subscription browser",
+            ):
+                send_investigated_activity_alert(
+                    route="daily",
+                    occurred_at=now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+                    action="held",
+                    order_ref=ref,
+                    match_signal=order["risk_reason"],
+                )
         response = redirect(url_for("daily_confirmation", order_ref=ref), code=303)
         response.set_cookie(
             COOKIE_NAME, raw_device, max_age=COOKIE_AGE, secure=app.config["SESSION_COOKIE_SECURE"],

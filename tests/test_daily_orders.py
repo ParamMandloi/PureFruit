@@ -325,6 +325,85 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn(b'name="verification"',needed.data)
             self.assertIn(b"Regulars",self.client.get("/staff?date="+self.service_date).data)
 
+
+    def test_investigated_daily_order_sends_one_dedicated_telegram_warning(self):
+        self.open_menu()
+        ua=("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36")
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}), \
+             patch("daily_orders.send_investigated_activity_alert") as alert:
+            fields=self.form_fields()
+            placed=self.client.post("/order",data=fields,follow_redirects=False,
+                environ_overrides={"REMOTE_ADDR":"183.82.132.102","HTTP_USER_AGENT":ua})
+            self.assertEqual(placed.status_code,303)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            self.assertEqual(alert.call_count,1)
+            self.assertEqual(alert.call_args.kwargs["route"],"daily")
+            self.assertEqual(alert.call_args.kwargs["order_ref"],ref)
+            self.assertEqual(alert.call_args.kwargs["action"],"held")
+            self.assertEqual(alert.call_args.kwargs["match_signal"],
+                             "Investigated IP and browser combination")
+            # Reposting the same nonce is idempotent: no repeated Telegram alert.
+            duplicate=self.client.post("/order",data=fields,follow_redirects=False)
+            self.assertEqual(duplicate.status_code,303)
+            self.assertEqual(alert.call_count,1)
+
+    def test_no_dedicated_investigation_alert_for_regular_order(self):
+        self.open_menu()
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}), \
+             patch("daily_orders.send_investigated_activity_alert") as alert:
+            placed=self.client.post("/order",data=self.form_fields(),
+                                    follow_redirects=False)
+            self.assertEqual(placed.status_code,303)
+            alert.assert_not_called()
+
+    def test_subscription_investigation_block_sends_telegram_alert(self):
+        self.client.get("/website")
+        with self.client.session_transaction() as sess:
+            csrf=sess["csrf_token"]
+        ua=("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36")
+        data={
+            "name":"Genuine Test Resident","phone":"9876543210",
+            "tower":"Tower B","flat":"1204","plan_days":5,
+            "delivery_slot":"morning",
+            "start_date":app_module.next_available_day().isoformat(),
+        }
+        with patch("app.send_investigated_activity_alert") as alert:
+            placed=self.client.post("/api/upi/orders",json=data,
+                headers={"X-CSRF-Token":csrf},
+                environ_overrides={"REMOTE_ADDR":"183.82.132.102",
+                                   "HTTP_USER_AGENT":ua})
+            self.assertEqual(placed.status_code,403)
+            self.assertTrue(placed.get_json()["security_hold"])
+            alert.assert_called_once()
+            self.assertEqual(alert.call_args.kwargs["route"],"subscription")
+            self.assertEqual(alert.call_args.kwargs["action"],"blocked")
+            self.assertEqual(alert.call_args.kwargs["match_signal"],"subscription_match")
+
+    def test_dedicated_telegram_security_message_is_private_and_not_identity_proof(self):
+        from telegram_alerts import send_investigated_activity_alert
+        with patch.dict(os.environ, {
+            "TELEGRAM_BOT_TOKEN":"test-bot-secret",
+            "TELEGRAM_CHAT_ID":"-1001234",
+        }), patch("telegram_alerts._send_text",return_value=True) as send:
+            done=send_investigated_activity_alert(
+                route="daily",occurred_at="2026-12-08 11:35:00",
+                action="held",order_ref="PFD-TEST-ABC",
+                match_signal="Investigated IP and browser combination",
+            )
+            self.assertTrue(done)
+            send.assert_called_once()
+            msg=send.call_args.args[2]
+            self.assertIn("INVESTIGATED ACTIVITY ALERT",msg)
+            self.assertIn("PFD-TEST-ABC",msg)
+            self.assertIn("2026-12-08 11:35:00 IST",msg)
+            self.assertIn("YOUR GAME IS OVER",msg)
+            self.assertIn("not proof of a person's identity",msg)
+            self.assertIn("read not independently confirmed",msg)
+            self.assertNotIn("test-bot-secret",msg)
+            self.assertNotIn("183.82.132.102",msg)
+
     def test_investigated_ip_and_browser_match_only_goes_on_review_hold(self):
         self.open_menu()
         with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}):
