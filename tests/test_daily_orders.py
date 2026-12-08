@@ -130,7 +130,7 @@ class DailyOrdersTest(unittest.TestCase):
         with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless",
                                      "MSG91_AUTH_KEY":"test-authkey",
                                      "MSG91_WIDGET_ID":"test-widget"}), patch("daily_orders.requests.post") as send:
-            self.assertIn(b"No OTP or advance payment required",self.client.get("/order").data)
+            self.assertIn(b"No OTP or advance payment needed",self.client.get("/order").data)
             fields=self.form_fields()
             placed=self.client.post("/order",data=fields,follow_redirects=False)
             self.assertEqual(placed.status_code,303)
@@ -979,8 +979,8 @@ class DailyOrdersTest(unittest.TestCase):
     def test_first_order_explains_otp_and_non_active_provider_to_customers(self):
         self.open_menu()
         not_ready = self.client.get("/order")
-        self.assertIn(b"No OTP or advance payment required", not_ready.data)
-        self.assertIn(b"Our team may call to confirm", not_ready.data)
+        self.assertIn(b"No OTP or advance payment needed", not_ready.data)
+        self.assertIn(b"We may call to confirm your order", not_ready.data)
         with patch.dict(os.environ, {
             "MSG91_AUTH_KEY": "test-authkey",
             "MSG91_WIDGET_ID": "test-widget",
