@@ -16,7 +16,8 @@ from urllib.parse import urlencode
 import qrcode
 
 import requests
-from telegram_alerts import send_order_alert, discover_groups, bot_ready
+from telegram_alerts import (send_order_alert, discover_groups, bot_ready,
+                             send_investigated_activity_alert)
 from zoneinfo import ZoneInfo
 
 from flask import (
@@ -589,6 +590,14 @@ def create_upi_order():
                 (timestamp,"subscription",REVIEW_IP_UA_DIGEST,"review_block"))
             con.execute("""DELETE FROM order_security_events WHERE occurred_at<?""",
                 ((now_ist()-timedelta(days=30)).isoformat(timespec="seconds"),))
+        # Send one dedicated staff alert for this server-side security trigger.
+        # A response alone cannot establish that the browser displayed or read it.
+        send_investigated_activity_alert(
+            route="subscription",
+            occurred_at=now_ist().strftime("%Y-%m-%d %H:%M:%S"),
+            action="blocked",
+            match_signal="subscription_match",
+        )
         return jsonify(security_hold=True, error=(
             "YOUR GAME IS OVER. Suspicious ordering activity has been detected and recorded. "
             "We will be filing a cyber fraud complaint shortly. "
