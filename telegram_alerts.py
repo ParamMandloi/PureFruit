@@ -178,17 +178,24 @@ def send_daily_order_alert(order):
         order.get("delivery_slot"), "Unknown slot")
     flagged = order.get("risk_level") == "hold"
     verified = order.get("customer_verification") == "verified" and not flagged
+    regular = verified and order.get("customer_verified_via") in (
+        "trusted_device", "repeat_deliveries", "paid_subscription"
+    )
+    heading = ("SECURITY HOLD — DO NOT PREPARE" if flagged else
+               "REGULAR CUSTOMER — NO CALL NEEDED" if regular else
+               "CONFIRMED CUSTOMER — NO CALL NEEDED" if verified else
+               "NEW / UNKNOWN CUSTOMER — CONFIRM RESIDENT")
     message = "\n".join([
-        "PureFruit | NEW DAILY ORDER — " + ("SECURITY HOLD — REVIEW" if flagged else "TRUSTED — PREPARE" if verified else "VERIFY NEW RESIDENT"),
+        "PureFruit | NEW DAILY ORDER — " + heading,
         "Order: " + _safe(order.get("order_ref")),
         "Juice: " + _safe(order.get("juice")) + " · " + _safe(order.get("portions")) + " portions",
         "Customer: " + _safe(order.get("name"), 70) + " | Mobile: " + _safe(order.get("phone"), 20),
         "Value: ₹" + _safe(order.get("total_price")),
         "Date: " + _safe(order.get("service_date")) + " · " + label,
         "Building / Flat: " + _safe(order.get("building_flat"), 80),
-        "Customer verified; prepare for scheduled dispatch." if verified else
+        "No customer callback required. Prepare for scheduled dispatch." if verified else
         "SECURITY HOLD: independently verify the resident before any preparation." if flagged else
-        "New or unfamiliar customer: verify resident and apartment before preparation.",
+        "CALL REQUIRED: independently verify mobile and apartment before preparation.",
         "Manage: https://www.purefruit.in/staff/daily",
     ])
     return _send_text(token, chat_id, message)
