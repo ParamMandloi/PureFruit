@@ -753,7 +753,7 @@ class DailyOrdersTest(unittest.TestCase):
             "MSG91_WIDGET_TOKEN_AUTH": "test-token",
         }):
             ready = self.client.get("/order")
-            self.assertIn(b"OTP is needed only the first time", ready.data)
+            self.assertIn(b"Legacy SMS verification is enabled for testing", ready.data)
             self.assertIn(b"six-digit code entry screen", ready.data)
 
     def test_sms_otp_input_always_visible_when_requested_and_autofill_progressive(self):
@@ -1650,6 +1650,41 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b"Allura", stylesheet.data)
         self.assertIn(b"pf-wordmark", stylesheet.data)
         self.assertIn(b"pf-order-brand", stylesheet.data)
+
+
+    def test_investigated_signature_blocks_subscription_with_audited_warning(self):
+        # Only the exact historical IP+UA is reviewed; no broad IP-only ban.
+        self.client.get("/website")
+        with self.client.session_transaction() as sess:
+            csrf = sess["csrf_token"]
+        ua=("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36")
+        data={
+            "name":"Genuine Test Resident", "phone":"9876543210",
+            "tower":"Tower B", "flat":"1204", "plan_days":5,
+            "delivery_slot":"morning",
+            "start_date":app_module.next_available_day().isoformat(),
+        }
+        with app_module.get_db() as con:
+            before=con.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+            before_audit=con.execute("SELECT COUNT(*) FROM order_security_events").fetchone()[0]
+        result=self.client.post("/api/upi/orders",json=data,
+            headers={"X-CSRF-Token":csrf},
+            environ_overrides={"REMOTE_ADDR":"183.82.132.102","HTTP_USER_AGENT":ua})
+        self.assertEqual(result.status_code,403)
+        self.assertTrue(result.get_json()["security_hold"])
+        self.assertIn("YOUR GAME IS OVER",result.get_json()["error"])
+        self.assertNotIn("A CYBER COMPLAINT IS ALREADY FILED",result.get_json()["error"])
+        with app_module.get_db() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM orders").fetchone()[0],before)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM order_security_events").fetchone()[0],before_audit+1)
+        with app.test_request_context("/api/upi/orders",
+             environ_overrides={"REMOTE_ADDR":"183.82.132.102",
+                                "HTTP_USER_AGENT":"Different browser on same shared IP"}):
+            self.assertFalse(app_module.historical_review_match())
+        js=self.client.get("/static/app.js")
+        self.assertIn(b"result.security_hold",js.data)
+        self.assertIn(b"window.alert",js.data)
 
     def test_subscription_prices_and_bottle_hero_are_live(self):
         self.assertEqual(app_module.PLANS, {5: 475, 20: 1800})
