@@ -52,6 +52,7 @@ input,select{font:inherit;border:1px solid #d5d5d1;border-radius:7px;padding:6px
 .order-table .state-delivered td:first-child{border-left-color:#7894b9}
 .order-table .state-preparing td:first-child{border-left-color:#9a8acb}
 .order-table .state-unconfirmed td:first-child{border-left-color:#e49a18}
+.order-table .state-hold td:first-child{border-left-color:#b33}
 .order-table .state-disputed td:first-child{border-left-color:#b33}
 .order-table .state-cancelled td:first-child{border-left-color:#b8b8b8}
 .order-table .state-delivered td{background:#f6f8fa}
@@ -95,7 +96,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
 .order-table .state-new{border-left-color:#e9a52b}.order-table .state-reported{border-left-color:#e6a65b}
 .order-table .state-paid{border-left-color:#43a865}.order-table .state-delivered{border-left-color:#7894b9}
 .order-table .state-preparing{border-left-color:#9a8acb}
-.order-table .state-unconfirmed{border-left-color:#e49a18}.order-table .state-disputed{border-left-color:#b33}
+.order-table .state-unconfirmed{border-left-color:#e49a18}.order-table .state-hold{border-left-color:#b33}.order-table .state-disputed{border-left-color:#b33}
 .order-table td{display:block;min-width:0;padding:4px 6px;border:0;background:transparent!important}
 .order-table td:first-child{border:0;border-radius:0;grid-column:1;grid-row:1}
 .order-table td:nth-child(2){grid-column:2;grid-row:1;text-align:right}
@@ -136,11 +137,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <small class="muted">Secure cookies: {{ 'On' if otp_security.secure_cookies else 'OFF — check HTTPS_ONLY' }}</small>
     <small class="muted">Session secret: {{ 'Set' if otp_security.secret_configured else 'NOT CONFIGURED' }}</small>
   </div>
-  {% if not otp_security.widget_configured %}
-  <p class="hint" style="margin:4px 0 0">To enable server-side SMS verification, set MSG91_AUTH_KEY and MSG91_WIDGET_ID in Railway. The separate widget client token is not needed for this backend connection. Do not make juice for unverified orders.</p>
-  {% else %}
-  <p class="hint" style="margin:4px 0 0">Widget credentials are present, but SMS delivery is not yet proven. Check MSG91 → OTP Widget/SDK → Logs for rejected SMS attempts. Only prepare verified portions.</p>
-  {% endif %}
+  <p class="hint" style="margin:4px 0 0">Customer checkout has no mandatory OTP or payment. Trusted browsers with the same verified mobile and flat are recognised automatically. Independently verify unfamiliar residents before preparing; security-held orders must be cleared by staff.</p>
 </section>
 
 <section class="box" id="orders">
@@ -156,7 +153,8 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <div class="metric"><small>Actual orders</small><span class="big">{{ stats.orders }}</span> / {{ limit }}</div>
     <div class="metric" style="background:#e8f5ea;border-color:#b9dbc1"><small>Prepare now · verified</small><span class="big">{{ stats.prepare_portions }}</span></div>
     <div class="metric"><small>All requested</small><span class="big">{{ stats.portions }}</span></div>
-    <div class="metric"><small>Awaiting verification · hold</small><span class="big">{{ stats.pending_portions }}</span></div>
+    <div class="metric"><small>New · verify resident</small><span class="big">{{ stats.pending_portions }}</span></div>
+    <div class="metric"><small>Security hold</small><span class="big">{{ stats.risk_hold }}</span></div>
     <div class="metric" {% if stats.otp_send_failed %}style="background:#fff0ea;border-color:#eeaa85"{% endif %}><small>SMS send failures</small><span class="big">{{ stats.otp_send_failed }}</span></div>
     <div class="metric"><small>8–9 AM ready</small><span class="big">{{ stats.prepare_morning }}</span></div>
     <div class="metric"><small>4–5 PM ready</small><span class="big">{{ stats.prepare_afternoon }}</span></div>
@@ -165,7 +163,9 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <div class="metric"><small>Disputed</small><span class="big">{{ stats.disputed }}</span></div>
   </div>
   <div class="status-legend" aria-label="Status color key">
-    <span class="status-chip chip-unconfirmed">Needs confirmation {{ status_counts.unconfirmed }}</span>
+    <span class="status-chip chip-new">Trusted {{ status_counts.new }}</span>
+    <span class="status-chip chip-unconfirmed">Verify new {{ status_counts.unconfirmed }}</span>
+    <span class="status-chip chip-disputed">Security hold {{ status_counts.hold }}</span>
     <span class="status-chip chip-disputed">Disputed {{ status_counts.disputed }}</span>
     <span class="status-chip chip-new">New {{ status_counts.new }}</span>
     <span class="status-chip chip-reported">Payment reported {{ status_counts.reported }}</span>
@@ -183,7 +183,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
       <option value="afternoon" {% if slot_filter=='afternoon' %}selected{% endif %}>4–5 PM</option>
     </select></div>
     <div><label for="state">Show</label><select name="state" id="state">
-      {% for value,label in [('all','All orders'),('unconfirmed','Customer not confirmed'),('disputed','Disputed'),('new','New'),('reported','Payment reported'),('paid','Paid'),('preparing','Preparing'),('delivered','Delivered'),('test','Test'),('cancelled','Cancelled')] %}
+      {% for value,label in [('all','All orders'),('unconfirmed','New · verify'),('hold','Security hold'),('disputed','Disputed'),('new','Trusted · prepare'),('reported','Payment reported'),('paid','Paid'),('preparing','Preparing'),('delivered','Delivered'),('test','Test'),('cancelled','Cancelled')] %}
       <option value="{{ value }}" {% if state_filter==value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select></div>
@@ -233,25 +233,29 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         {% endif %}
       </td>
       <td class="status-cell">
-        <span class="status-chip chip-{{ order.display_state }}">{{ {'unconfirmed':'Verify customer','disputed':'Disputed','new':'New','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
+        <span class="status-chip chip-{{ order.display_state }}">{{ {'hold':'SECURITY HOLD','unconfirmed':'Verify resident','disputed':'Disputed','new':'Trusted','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
         {% if order.customer_verification == 'verified' %}
-        <div class="customer-ok">✓ Customer confirmed ({{ 'SMS OTP' if order.customer_verified_via == 'sms_otp' else 'Trusted browser' if order.customer_verified_via == 'trusted_device' else 'Call' }})</div>
+        <div class="customer-ok">✓ Trusted customer ({{ 'Previously verified browser' if order.customer_verified_via == 'trusted_device' else 'Staff confirmed resident' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'SMS-verified historical order' }})</div>
         {% elif order.customer_verification == 'disputed' %}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
-        <div class="customer-check">{{ 'Awaiting customer SMS OTP; staff cannot bypass verification.' if order.otp_required else 'Verify mobile, building/flat and portions by phone before delivery.' }}
+        <div class="customer-check">
+          {% if order.risk_level == 'hold' %}<strong style="color:#a02919">Security review: {{ order.risk_reason }}. Do not prepare until independently cleared.</strong>
+          {% else %}New/unfamiliar customer. Independently confirm the resident, mobile and apartment before preparation.{% endif %}
           {% if order.otp_required and order.otp_send_state == 'failed' %}
           <div style="color:#a03519;font-weight:700">SMS not sent: {{ order.otp_send_error or 'No detailed error recorded — check the Railway deployment and its outbound API logs' }}.</div>
           <small>API: {{ 'MSG91 Widget' if order.otp_provider == 'widget' else 'Legacy SendOTP' }} · last attempt: {{ order.otp_last_sent_at or 'not recorded' }} · attempts: {{ order.otp_send_count }}</small>
           {% endif %}
-          {% if not order.otp_required and view!='archived' and order.status!='cancelled' %}
+          {% if (not order.otp_required or not otp_security.widget_configured) and view!='archived' and order.status!='cancelled' %}
           <form method="post" action="{{ url_for('daily_customer_verification',order_ref=order.order_ref) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
             <input type="hidden" name="action" value="verify">
             <select name="method" aria-label="Customer confirmation method" required>
-              <option value="phone_call">Phone call</option>
+              <option value="phone_call">Resident callback + address check</option>
+              <option value="resident_directory">Verified society contact</option>
+              <option value="doorstep">Confirmed at doorstep</option>
             </select>
-            <label class="check-label"><input name="confirmed" type="checkbox" value="yes" required> Personally confirmed</label>
+            <label class="check-label"><input name="confirmed" type="checkbox" value="yes" required> Resident and flat independently confirmed</label>
             <button type="submit" class="secondary">Confirm</button>
           </form>
           {% endif %}
@@ -313,7 +317,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     {% endif %}
   </nav>
   {% endif %}
-  <p class="hint">Prepare now counts only verified, active, undelivered orders; do not make juice for unverified or disputed requests. Payment remains separate: a verified unpaid order may be delivered. Paid orders are protected from test deletion.</p>
+  <p class="hint">Prepare now counts only trusted, active, undelivered orders. New and security-held requests are excluded until independent resident confirmation. Payment remains optional; staff may confirm and deliver an unpaid order.</p>
 </section>
 <details class="box menu-box" id="menu-settings" {% if request.args.get('edit_date') %}open{% endif %}>
   <summary>Menu settings · choose the next fruit / open or close orders</summary>
