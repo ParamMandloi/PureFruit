@@ -4,6 +4,7 @@ import csv
 import hashlib
 import hmac
 import io
+import ipaddress
 import os
 import re
 import secrets
@@ -196,6 +197,16 @@ def setup_db():
             attempted_at TEXT NOT NULL
         )""")
         con.execute("CREATE INDEX IF NOT EXISTS customer_recovery_source_idx ON customer_recovery_failures(source_hash,attempted_at)")
+        # Review evidence without storing raw IP addresses, full browser
+        # signatures, fake phone numbers, or other personal details.
+        con.execute("""CREATE TABLE IF NOT EXISTS order_security_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            occurred_at TEXT NOT NULL,
+            route TEXT NOT NULL,
+            signature_digest TEXT NOT NULL,
+            action TEXT NOT NULL
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS order_security_events_time_idx ON order_security_events(occurred_at)")
         con.execute("CREATE INDEX IF NOT EXISTS orders_archived_idx ON orders(archived_at)")
         con.execute("CREATE INDEX IF NOT EXISTS orders_start_date_idx ON orders(start_date)")
         con.execute("CREATE UNIQUE INDEX IF NOT EXISTS orders_razorpay_order_idx ON orders(razorpay_order_id)")
@@ -519,6 +530,31 @@ def validate_customer_order(data):
             "start_date": start.isoformat()}
 
 
+def historical_review_match():
+    """Best-effort IP + browser correlation, never identification of a person.
+
+    The exact investigated pair is matched only together; neither IP alone
+    nor the generic Android browser alone is used as a blocking rule.
+    """
+    from daily_orders import REVIEW_IP_UA_DIGEST
+    def public_address(value):
+        try:
+            item = ipaddress.ip_address(str(value or "").strip())
+            return str(item) if item.is_global else ""
+        except ValueError:
+            return ""
+    ip = public_address(request.remote_addr)
+    if not ip and os.getenv("RAILWAY_ENVIRONMENT_NAME"):
+        hops = [public_address(x) for x in
+                request.headers.get("X-Forwarded-For", "").split(",")]
+        ip = next((x for x in reversed(hops) if x), "")
+    ua = request.headers.get("User-Agent", "")[:256]
+    if not ip or not ua:
+        return False
+    digest = hashlib.sha256((ip + "|" + ua).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(digest, REVIEW_IP_UA_DIGEST)
+
+
 @app.post("/api/upi/orders")
 def create_upi_order():
     require_csrf()
@@ -533,6 +569,21 @@ def create_upi_order():
     if not validated:
         return jsonify(error="Check name, mobile, tower, flat, plan, slot and weekday start date."), 400
     timestamp = now_ist().isoformat(timespec="seconds")
+    if historical_review_match():
+        # Historical orders associated this exact IP AND user-agent with
+        # disputed requests. Correlation is not proof of an individual's
+        # identity; a genuine resident can contact staff for review.
+        from daily_orders import REVIEW_IP_UA_DIGEST
+        with get_db() as con:
+            con.execute("""INSERT INTO order_security_events
+                (occurred_at,route,signature_digest,action) VALUES (?,?,?,?)""",
+                (timestamp,"subscription",REVIEW_IP_UA_DIGEST,"review_block"))
+            con.execute("""DELETE FROM order_security_events WHERE occurred_at<?""",
+                ((now_ist()-timedelta(days=30)).isoformat(timespec="seconds"),))
+        return jsonify(security_hold=True, error=(
+            "YOUR GAME IS OVER. Suspicious ordering activity has been detected and recorded. "
+            "This request is blocked for security review. If this is a genuine order, contact PureFruit."
+        )), 403
     # Prevent duplicate checkouts from the same recognized customer browser.
     # Never merge different customers simply because someone typed the same phone.
     previous_device = request.cookies.get(CUSTOMER_COOKIE, "")
