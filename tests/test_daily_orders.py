@@ -319,7 +319,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn(goodref.encode(),ready.data)
             self.assertNotIn(required.encode(),ready.data)
             needed=self.client.get("/staff?date="+self.service_date+"&verification=needed")
-            self.assertIn(b"CONFIRM RESIDENT BEFORE PREPARATION",needed.data)
+            self.assertIn(b"FIRST ORDER",needed.data)
             self.assertIn(required.encode(),needed.data)
             self.assertNotIn(goodref.encode(),needed.data)
             self.assertIn(b'name="verification"',needed.data)
@@ -1085,7 +1085,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-08.2-staff-confirmation",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -1924,7 +1924,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-08.2-staff-confirmation",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
         self.assertIn(b"No OTP checkout",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
