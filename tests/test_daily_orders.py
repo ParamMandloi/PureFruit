@@ -363,7 +363,7 @@ class DailyOrdersTest(unittest.TestCase):
             orders=self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"Staff-assisted customer request",orders.data)
             self.assertIn(b"NO FURTHER CALL",orders.data)
-            self.assertNotIn(b"SECURITY HOLD",orders.data.split(b'class="scroll-table"')[-1])
+            self.assertNotIn(b'class="state-hold actual-order"',orders.data)
 
     def test_staff_assisted_mode_can_only_be_activated_with_staff_csrf(self):
         self.open_menu()
