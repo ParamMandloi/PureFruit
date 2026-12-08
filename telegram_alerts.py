@@ -181,9 +181,11 @@ def send_daily_order_alert(order):
     regular = verified and order.get("customer_verified_via") in (
         "trusted_device", "repeat_deliveries", "paid_subscription"
     )
+    staff_assisted = verified and order.get("order_source") == "staff_assisted"
     past_deliveries = int(order.get("past_delivery_dates") or 0)
     past_orders = int(order.get("past_order_count") or 0)
     heading = ("SECURITY HOLD — DO NOT PREPARE" if flagged else
+               "STAFF-PLACED ORDER — NO CUSTOMER CALL NEEDED" if staff_assisted else
                "REGULAR CUSTOMER — NO CALL NEEDED" if regular else
                "CONFIRMED CUSTOMER — NO CALL NEEDED" if verified else
                "RETURNING DELIVERY DETAILS — CONFIRM ONCE" if past_deliveries else
@@ -197,6 +199,7 @@ def send_daily_order_alert(order):
         "Value: ₹" + _safe(order.get("total_price")),
         "Date: " + _safe(order.get("service_date")) + " · " + label,
         "Building / Flat: " + _safe(order.get("building_flat"), 80),
+        "Customer requested this via PureFruit staff; staff browser is NOT customer identity." if staff_assisted else
         "No customer callback required. Prepare for scheduled dispatch." if verified else
         "SECURITY HOLD: independently verify the resident before any preparation." if flagged else
         ("History: " + str(past_deliveries) + " previously delivered date(s) for these "
