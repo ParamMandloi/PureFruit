@@ -536,7 +536,16 @@ def historical_review_match():
     The exact investigated pair is matched only together; neither IP alone
     nor the generic Android browser alone is used as a blocking rule.
     """
-    from daily_orders import REVIEW_IP_UA_DIGEST
+    from daily_orders import REVIEW_IP_UA_DIGEST, REVIEW_SUBSCRIPTION_REF
+    token = request.cookies.get(CUSTOMER_COOKIE, "")
+    if re.fullmatch(r"[0-9a-f]{64}", token):
+        with get_db() as con:
+            known = con.execute(
+                """SELECT 1 FROM customer_order_devices
+                   WHERE device_hash=? AND order_ref=? LIMIT 1""",
+                (device_hash(token), REVIEW_SUBSCRIPTION_REF)).fetchone()
+        if known:
+            return True
     def public_address(value):
         try:
             item = ipaddress.ip_address(str(value or "").strip())
