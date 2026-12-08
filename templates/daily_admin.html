@@ -31,6 +31,20 @@ button.danger{background:#fff0eb;color:#9a271d;border:1px solid #e9bcb3}
 .customer-check .check-label input{min-height:0}
 .customer-check select{max-width:118px}.customer-check button{white-space:nowrap}
 .customer-ok{font-size:11px;color:#176735;font-weight:700}
+.confirmation-flag{font-size:11px;font-weight:850;border-radius:7px;padding:8px;margin:0 0 5px;line-height:1.35;letter-spacing:.005em}
+.flag-ready{background:#e4f5e7;color:#176735;border:1px solid #b9dec4}
+.flag-needed{background:#fff2d8;color:#854e00;border:1px solid #f0d59b}
+.flag-hold{background:#ffebea;color:#98251f;border:1px solid #efc4c1}
+.queue-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.queue-link{display:block;border:1px solid #d9d9d5;border-radius:11px;text-decoration:none;background:#fff;padding:11px;min-width:0}
+.queue-link strong{font-size:22px;display:block;line-height:1.15}
+.queue-link span{font-size:12px;font-weight:750;display:block;margin-top:4px}
+.queue-link small{display:block;font-size:10px;line-height:1.3;margin-top:4px}
+.queue-link.ready{border-color:#adcfb7;background:#f0f9f0;color:#1b5f31}
+.queue-link.needed{border-color:#e6c77c;background:#fff8e7;color:#885400}
+.queue-link.hold{border-color:#e4b7b0;background:#fff0ed;color:#992b22}
+.queue-link.active{outline:3px solid #777;outline-offset:1px}
+.queue-clear{display:inline-block;font-size:11px;margin:2px 0 7px}
 .security-clues{font-size:10px;color:#777;margin-top:4px}.security-clues summary{font-size:10px}
 .security-clues small{display:block}
 .status-count{color:#666;font-size:11px}
@@ -112,6 +126,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
 .order-table .status-cell select{max-width:85px}
 .order-table .status-cell button{padding:3px 5px}
 .filters{gap:5px}.filters label{font-size:10px}.filters input,.filters select{max-width:135px}
+.queue-links{gap:4px}.queue-link{padding:7px}.queue-link strong{font-size:19px}.queue-link span{font-size:10px}
 .pagination{gap:7px}
 }
 </style></head>
@@ -149,25 +164,39 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     </nav>
   </div>
   {% if view!='archived' %}
+  <div class="queue-links" aria-label="Customer confirmation queues">
+    <a class="queue-link ready {{ 'active' if verification_filter=='ready' else '' }}" href="{{ url_for('daily_admin',date=selected,verification='ready',slot=slot_filter) }}">
+      <strong>{{ verification_counts.ready }}</strong><span>READY · NO CALL</span>
+      <small>Old regulars and already-confirmed customers · prepare as scheduled</small>
+    </a>
+    <a class="queue-link needed {{ 'active' if verification_filter=='needed' else '' }}" href="{{ url_for('daily_admin',date=selected,verification='needed',slot=slot_filter) }}">
+      <strong>{{ verification_counts.needed }}</strong><span>CONFIRM RESIDENT</span>
+      <small>Call/check apartment before preparing</small>
+    </a>
+    <a class="queue-link hold {{ 'active' if verification_filter=='hold' else '' }}" href="{{ url_for('daily_admin',date=selected,verification='hold',slot=slot_filter) }}">
+      <strong>{{ verification_counts.hold }}</strong><span>SECURITY HOLD</span>
+      <small>Suspicious or disputed · do not prepare</small>
+    </a>
+  </div>
+  {% if verification_filter!='all' %}<a class="queue-clear" href="{{ url_for('daily_admin',date=selected,slot=slot_filter) }}">Show all orders</a>{% endif %}
   <div class="summary" style="margin-top:9px">
     <div class="metric"><small>Actual orders</small><span class="big">{{ stats.orders }}</span> / {{ limit }}</div>
     <div class="metric" style="background:#e8f5ea;border-color:#b9dbc1"><small>Prepare now · verified</small><span class="big">{{ stats.prepare_portions }}</span></div>
     <div class="metric"><small>All requested</small><span class="big">{{ stats.portions }}</span></div>
-    <div class="metric"><small>New · verify resident</small><span class="big">{{ stats.pending_portions }}</span></div>
+    <div class="metric"><small>Confirmation calls needed</small><span class="big">{{ stats.confirmation_needed }}</span></div>
+    <div class="metric"><small>Regulars · no call</small><span class="big">{{ stats.regular_ready }}</span></div>
     <div class="metric"><small>Security hold</small><span class="big">{{ stats.risk_hold }}</span></div>
-    <div class="metric" {% if stats.otp_send_failed %}style="background:#fff0ea;border-color:#eeaa85"{% endif %}><small>SMS send failures</small><span class="big">{{ stats.otp_send_failed }}</span></div>
+    {% if otp_security.widget_configured and stats.otp_send_failed %}<div class="metric"><small>Legacy SMS failures</small><span class="big">{{ stats.otp_send_failed }}</span></div>{% endif %}
     <div class="metric"><small>8–9 AM ready</small><span class="big">{{ stats.prepare_morning }}</span></div>
     <div class="metric"><small>4–5 PM ready</small><span class="big">{{ stats.prepare_afternoon }}</span></div>
     <div class="metric"><small>Unpaid</small><span class="big">{{ stats.unpaid }}</span></div>
-    <div class="metric"><small>Confirm customer</small><span class="big">{{ stats.unconfirmed }}</span></div>
+
     <div class="metric"><small>Disputed</small><span class="big">{{ stats.disputed }}</span></div>
   </div>
   <div class="status-legend" aria-label="Status color key">
-    <span class="status-chip chip-new">Trusted {{ status_counts.new }}</span>
-    <span class="status-chip chip-unconfirmed">Verify new {{ status_counts.unconfirmed }}</span>
-    <span class="status-chip chip-disputed">Security hold {{ status_counts.hold }}</span>
-    <span class="status-chip chip-disputed">Disputed {{ status_counts.disputed }}</span>
-    <span class="status-chip chip-new">New {{ status_counts.new }}</span>
+    <span class="status-chip chip-paid">Ready: no confirmation {{ verification_counts.ready }}</span>
+    <span class="status-chip chip-unconfirmed">Confirmation needed {{ verification_counts.needed }}</span>
+    <span class="status-chip chip-disputed">Security hold {{ verification_counts.hold }}</span>
     <span class="status-chip chip-reported">Payment reported {{ status_counts.reported }}</span>
     <span class="status-chip chip-paid">Paid {{ status_counts.paid }}</span>
     <span class="status-chip chip-preparing">Preparing {{ status_counts.preparing }}</span>
@@ -185,6 +214,11 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     <div><label for="state">Show</label><select name="state" id="state">
       {% for value,label in [('all','All orders'),('unconfirmed','New · verify'),('hold','Security hold'),('disputed','Disputed'),('new','Trusted · prepare'),('reported','Payment reported'),('paid','Paid'),('preparing','Preparing'),('delivered','Delivered'),('test','Test'),('cancelled','Cancelled')] %}
       <option value="{{ value }}" {% if state_filter==value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select></div>
+    <div><label for="verification">Confirmation</label><select name="verification" id="verification">
+      {% for value,label in [('all','All confirmation states'),('ready','Ready · no call'),('needed','Call resident'),('hold','Security hold')] %}
+      <option value="{{ value }}" {% if verification_filter==value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select></div>
     <button class="secondary" type="submit">Filter</button>
@@ -233,9 +267,12 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         {% endif %}
       </td>
       <td class="status-cell">
+        <div class="confirmation-flag flag-{{ 'ready' if order.confirmation_bucket=='ready' else 'hold' if order.confirmation_bucket=='hold' else 'needed' }}">
+          {{ order.confirmation_label }}
+        </div>
         <span class="status-chip chip-{{ order.display_state }}">{{ {'hold':'SECURITY HOLD','unconfirmed':'Verify resident','disputed':'Disputed','new':'Trusted','reported':'Payment reported','paid':'Paid','preparing':'Preparing','delivered':'Delivered','cancelled':'Cancelled'}.get(order.display_state,'New') }}</span>
-        {% if order.customer_verification == 'verified' %}
-        <div class="customer-ok">✓ Trusted customer ({{ 'Previously verified browser' if order.customer_verified_via == 'trusted_device' else 'Staff confirmed resident' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'SMS-verified historical order' }})</div>
+        {% if order.confirmation_bucket == 'ready' %}
+        <div class="customer-ok">✓ {{ 'Returning regular · trusted browser and same flat' if order.customer_verified_via == 'trusted_device' else 'Regular · multiple past doorstep deliveries' if order.customer_verified_via == 'repeat_deliveries' else 'Regular · previously paid and confirmed subscription' if order.customer_verified_via == 'paid_subscription' else 'Confirmed by staff · no need to call again for this order' if order.customer_verified_via in ('phone_call','resident_directory','doorstep') else 'Previously SMS confirmed' }}</div>
         {% elif order.customer_verification == 'disputed' %}
         <div class="customer-check">Do not dispatch — order disputed.</div>
         {% else %}
@@ -256,7 +293,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
               <option value="doorstep">Confirmed at doorstep</option>
             </select>
             <label class="check-label"><input name="confirmed" type="checkbox" value="yes" required> Resident and flat independently confirmed</label>
-            <button type="submit" class="secondary">Confirm</button>
+            <button type="submit" class="secondary">Confirm resident</button>
           </form>
           {% endif %}
         </div>
@@ -309,15 +346,15 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
   {% if total_pages>1 %}
   <nav class="pagination" aria-label="Order pages">
     {% if page_number>1 %}
-    <a href="{{ url_for('daily_admin',date=selected,view=view,slot=slot_filter,state=state_filter,page=page_number-1) }}">Previous</a>
+    <a href="{{ url_for('daily_admin',date=selected,view=view,slot=slot_filter,state=state_filter,verification=verification_filter,page=page_number-1) }}">Previous</a>
     {% endif %}
     <span>Page {{ page_number }} of {{ total_pages }}</span>
     {% if page_number<total_pages %}
-    <a href="{{ url_for('daily_admin',date=selected,view=view,slot=slot_filter,state=state_filter,page=page_number+1) }}">Next</a>
+    <a href="{{ url_for('daily_admin',date=selected,view=view,slot=slot_filter,state=state_filter,verification=verification_filter,page=page_number+1) }}">Next</a>
     {% endif %}
   </nav>
   {% endif %}
-  <p class="hint">Prepare now counts only trusted, active, undelivered orders. New and security-held requests are excluded until independent resident confirmation. Payment remains optional; staff may confirm and deliver an unpaid order.</p>
+  <p class="hint">READY / NO CALL means the order is already verified or comes from a recognized regular on the same trusted browser. CONFIRM RESIDENT means staff must independently check the mobile and flat once. SECURITY HOLD means do not prepare without a separate review. An old name or flat alone does not verify a customer. Payment is optional.</p>
 </section>
 <details class="box menu-box" id="menu-settings" {% if request.args.get('edit_date') %}open{% endif %}>
   <summary>Menu settings · choose the next fruit / open or close orders</summary>
