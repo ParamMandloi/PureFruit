@@ -980,7 +980,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.open_menu()
         not_ready = self.client.get("/order")
         self.assertIn(b"No OTP or advance payment needed", not_ready.data)
-        self.assertIn(b"Our team may call to confirm", not_ready.data)
+        self.assertIn(b"We may call to confirm your order", not_ready.data)
         with patch.dict(os.environ, {
             "MSG91_AUTH_KEY": "test-authkey",
             "MSG91_WIDGET_ID": "test-widget",
