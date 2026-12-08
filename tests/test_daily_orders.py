@@ -1230,7 +1230,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-08.4-staff-assisted",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -2069,7 +2069,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-08.4-staff-assisted",page.data)
         self.assertIn(b"No OTP checkout",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
