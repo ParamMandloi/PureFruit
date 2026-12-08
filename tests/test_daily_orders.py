@@ -1087,7 +1087,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(tuple(order),("Widget ID rejected","failed","pending"))
             self.staff_login()
             staff = self.client.get("/staff?date="+self.service_date)
-            self.assertIn(b"SMS send failures", staff.data)
+            self.assertIn(b"Legacy SMS failures", staff.data)
             self.assertIn(b"Widget ID rejected", staff.data)
             self.assertIn(b"SMS not sent", staff.data)
             self.assertNotIn(b"test-token", staff.data)
@@ -1442,7 +1442,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b'Prepare now',dashboard.data)
         self.assertIn(b'verified</small><span class="big">1</span>',dashboard.data)
         self.assertIn(b'New',dashboard.data)
-        self.assertIn(b'verify resident</small><span class="big">1</span>',dashboard.data)
+        self.assertIn(b'Confirmation calls needed</small><span class="big">1</span>',dashboard.data)
         self.assertIn(b'8', dashboard.data)
         self.assertIn(b'4', dashboard.data)
 
