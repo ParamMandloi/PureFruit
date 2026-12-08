@@ -361,7 +361,7 @@ class DailyOrdersTest(unittest.TestCase):
                         "SELECT COUNT(*) FROM daily_customer_devices").fetchone()[0],0)
             self.staff_login()
             orders=self.client.get("/staff?date="+self.service_date)
-            self.assertIn(b"Staff placed on customer",orders.data)
+            self.assertIn(b"Staff-assisted customer request",orders.data)
             self.assertIn(b"NO FURTHER CALL",orders.data)
             self.assertNotIn(b"SECURITY HOLD",orders.data.split(b'class="scroll-table"')[-1])
 
