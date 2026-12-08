@@ -200,6 +200,50 @@ def send_daily_order_alert(order):
     ])
     return _send_text(token, chat_id, message)
 
+
+def send_investigated_activity_alert(*, route, occurred_at, action,
+                                     order_ref=None, match_signal=None):
+    """Dedicated, private notification for the previously investigated pattern.
+
+    A matching cookie or browser+network indicator is a *correlation*, not
+    evidence of the identity of the visitor. Never claim the JavaScript popup
+    was actually displayed/read. Only the two explicit monitored flows call
+    this function; ordinary new or suspicious orders do not trigger it.
+    """
+    token, chat_id = _config()
+    if not token or not chat_id:
+        return False
+
+    route_label = {"daily": "Daily juice order",
+                   "subscription": "Subscription checkout"}.get(route)
+    action_label = {"held": "Security hold — do not prepare",
+                    "blocked": "Blocked before order creation"}.get(action)
+    if not route_label or not action_label:
+        return False
+
+    match_label = {
+        "Investigated IP and browser combination": "Investigated network + browser combination",
+        "Prior investigated subscription browser": "Previously linked subscription browser",
+        "subscription_match": "Investigated network/browser or linked subscription browser",
+    }.get(match_signal, "Previously investigated activity indicator")
+
+    # This message is sent on the server-side trigger. The website cannot
+    # prove that a person actually viewed or read a browser alert.
+    message = "\n".join([
+        "🚨 PUREFRUIT | INVESTIGATED ACTIVITY ALERT",
+        "Previously investigated browser/device activity detected.",
+        "Date & time: " + _safe(occurred_at, 50) + " IST",
+        "Checkout: " + route_label,
+        "Order reference: " + (_safe(order_ref, 48) if order_ref else "None — blocked before creation"),
+        "Match: " + match_label + " (not proof of a person's identity)",
+        "Action: " + action_label,
+        'Website security warning triggered: "YOUR GAME IS OVER."',
+        "Warning trigger recorded; on-screen display/read not independently confirmed.",
+        "Evidence retained for security review and a possible cyber complaint.",
+        "Private staff dashboard: " + STAFF_URL,
+    ])
+    return _send_text(token, chat_id, message)
+
 def send_daily_payment_report(order):
     """Customer said they paid. Staff must check the actual bank credit."""
     token, chat_id = _config()
