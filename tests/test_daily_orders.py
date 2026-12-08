@@ -190,6 +190,7 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertEqual(order["risk_reason"],"Investigated IP and browser combination")
             thanks=self.client.get(req.headers["Location"])
             self.assertIn(b"YOUR GAME IS OVER",thanks.data)
+            self.assertIn(b"We will be filing a cyber fraud complaint shortly",thanks.data)
             self.assertNotIn(b"A CYBER COMPLAINT IS ALREADY FILED",thanks.data)
             self.assertNotIn(b"Optional UPI payment",thanks.data)
             self.staff_login()
@@ -1674,6 +1675,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertEqual(result.status_code,403)
         self.assertTrue(result.get_json()["security_hold"])
         self.assertIn("YOUR GAME IS OVER",result.get_json()["error"])
+        self.assertIn("We will be filing a cyber fraud complaint shortly",result.get_json()["error"])
         self.assertNotIn("A CYBER COMPLAINT IS ALREADY FILED",result.get_json()["error"])
         with app_module.get_db() as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM orders").fetchone()[0],before)
