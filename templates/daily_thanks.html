@@ -190,7 +190,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
   }
 })();
 </script>
-{% if order.risk_level == 'hold' and order.risk_reason == 'Investigated IP and browser combination' and same_order_browser %}
+{% if order.risk_level == 'hold' and order.risk_reason in ('Investigated IP and browser combination', 'Prior investigated subscription browser') and same_order_browser %}
 <script>
 window.addEventListener('load', function(){
   alert("YOUR GAME IS OVER. Suspicious ordering activity has been detected. This request is recorded and on hold for security review. If this is a genuine order, please contact PureFruit.");
