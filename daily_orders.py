@@ -1103,10 +1103,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
 
     def order_state(order):
         """Staff-facing state, not an assertion of bank credit."""
-        if order.get("risk_level") == "hold" and order["customer_verification"] != "verified":
-            return "hold"
         if order["customer_verification"] == "disputed":
             return "disputed"
+        if order.get("risk_level") == "hold" and order["customer_verification"] != "verified":
+            return "hold"
         if order["customer_verification"] == "pending" and order["status"] not in ("delivered", "cancelled"):
             return "unconfirmed"
         if order["status"] == "delivered":
