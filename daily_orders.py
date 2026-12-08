@@ -1091,6 +1091,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
 
     def order_state(order):
         """Staff-facing state, not an assertion of bank credit."""
+        if order.get("risk_level") == "hold" and order["customer_verification"] != "verified":
+            return "hold"
         if order["customer_verification"] == "disputed":
             return "disputed"
         if order["customer_verification"] == "pending" and order["status"] not in ("delivered", "cancelled"):
@@ -1126,7 +1128,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         if slot_filter not in ("all", "morning", "afternoon"):
             slot_filter = "all"
         state_filter = request.args.get("state", "all")
-        if state_filter not in ("all", "new", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
+        if state_filter not in ("all", "new", "hold", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered", "cancelled", "test"):
             state_filter = "all"
         try:
             page_number = max(1, int(request.args.get("page", "1")))
@@ -1161,7 +1163,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 (selected,)).fetchall()}
 
         valid = [r for r in source_rows if r["status"] != "cancelled" and r["order_type"] != "test"]
-        status_counts = {key: 0 for key in ("new", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered")}
+        status_counts = {key: 0 for key in ("new", "hold", "unconfirmed", "disputed", "reported", "paid", "preparing", "delivered")}
         for row in valid:
             state = order_state(row)
             if state in status_counts:
@@ -1173,12 +1175,13 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             # Only actual, customer-verified, undelivered orders enter the
             # production tally. This remains independent of payment status.
             "prepare_portions": sum(r["portions"] for r in valid
-                if r["customer_verification"] == "verified"
+                if r["customer_verification"] == "verified" and r["risk_level"] != "hold"
                 and r["status"] not in ("delivered", "cancelled")),
             "verified_portions": sum(r["portions"] for r in valid
                 if r["customer_verification"] == "verified"),
             "pending_portions": sum(r["portions"] for r in valid
                 if r["customer_verification"] in ("pending", "legacy")),
+            "risk_hold": sum(r["risk_level"] == "hold" for r in valid),
             "otp_send_failed": sum(1 for r in valid
                 if r["otp_required"] and r["customer_verification"] == "pending"
                 and r["otp_send_state"] == "failed"),
@@ -1191,10 +1194,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "afternoon": sum(r["portions"] for r in valid if r["delivery_slot"] == "afternoon"),
             "prepare_morning": sum(r["portions"] for r in valid
                 if r["delivery_slot"] == "morning" and r["customer_verification"] == "verified"
-                and r["status"] not in ("delivered", "cancelled")),
+                and r["risk_level"] != "hold" and r["status"] not in ("delivered", "cancelled")),
             "prepare_afternoon": sum(r["portions"] for r in valid
                 if r["delivery_slot"] == "afternoon" and r["customer_verification"] == "verified"
-                and r["status"] not in ("delivered", "cancelled")),
+                and r["risk_level"] != "hold" and r["status"] not in ("delivered", "cancelled")),
         }
         for row in source_rows:
             row["display_state"] = order_state(row)
@@ -1208,7 +1211,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                      and row["display_state"] == state_filter))
         ]
         if view == "active":
-            priority = {"unconfirmed": 0, "disputed": 1, "new": 2, "reported": 3,
+            priority = {"hold": 0, "unconfirmed": 1, "disputed": 2, "new": 3, "reported": 4,
                         "preparing": 4, "paid": 5, "delivered": 6, "cancelled": 7}
             filtered.sort(key=lambda row: (
                 priority.get(row["display_state"], 6),
@@ -1237,11 +1240,10 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-07.6-msg91-redacted",
-            "mode": ("MSG91 Widget credentials configured" if msg91_widget_enabled()
-                     else "Legacy SendOTP configured" if sms_otp_enabled()
-                     else "Phone-call verification only — OTP not configured"),
-            "widget_configured": msg91_widget_enabled(),
+            "diagnostics_version": "2026-12-08.1-frictionless",
+            "mode": ("Legacy SMS OTP testing" if otp_checkout_active()
+                     else "No OTP checkout · trusted devices and staff review"),
+            "widget_configured": otp_checkout_active(),
             "secure_cookies": bool(app.config.get("SESSION_COOKIE_SECURE")),
             "secret_configured": (
                 bool(os.getenv("SECRET_KEY", "").strip())
@@ -1339,17 +1341,40 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 abort(404)
             if existing["status"] == "cancelled" and action == "verify":
                 abort(409, description="Cancelled orders cannot be verified for delivery.")
-            if action == "verify" and existing["otp_required"]:
-                abort(409, description="SMS OTP is required for this order. Staff cannot bypass it.")
+            if action == "verify" and existing["otp_required"] and otp_checkout_active():
+                abort(409, description="SMS OTP remains required in legacy testing mode.")
             if action == "dispute":
                 con.execute("""UPDATE daily_orders SET customer_verification='disputed',
                     customer_disputed_at=?,customer_verified_at=NULL,customer_verified_via=NULL,
+                    risk_level='hold',risk_reason=CASE WHEN risk_reason=''
+                        THEN 'Staff flagged disputed order' ELSE risk_reason END,
                     updated_at=? WHERE order_ref=?""", (stamp, stamp, order_ref))
             else:
                 con.execute("""UPDATE daily_orders SET customer_verification='verified',
                     customer_verified_at=?,customer_verified_via=?,
-                    customer_disputed_at=NULL,updated_at=? WHERE order_ref=?""",
+                    customer_disputed_at=NULL,risk_level='',risk_reason='',updated_at=?
+                    WHERE order_ref=?""",
                     (stamp, method, stamp, order_ref))
+                # Store trust ONLY after staff actually checks the customer
+                # and apartment relationship. A typed phone or prior order
+                # never establishes trust on its own.
+                provenance = con.execute(
+                    "SELECT device_hash FROM daily_order_provenance WHERE order_ref=?",
+                    (order_ref,)).fetchone()
+                device_hash = provenance["device_hash"] if provenance else None
+                if (isinstance(device_hash, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", device_hash)):
+                    expiry = (now_ist() + timedelta(days=STAFF_TRUST_DAYS)).isoformat(timespec="seconds")
+                    con.execute("""INSERT INTO daily_verified_devices
+                        (device_hash,phone,profile_hash,display_name,display_flat,verified_at,expires_at)
+                        VALUES (?,?,?,?,?,?,?)
+                        ON CONFLICT(device_hash,phone,profile_hash) DO UPDATE SET
+                          display_name=excluded.display_name,
+                          display_flat=excluded.display_flat,
+                          verified_at=excluded.verified_at,expires_at=excluded.expires_at""",
+                        (device_hash, existing["phone"],
+                         customer_profile_hash(existing["name"],existing["building_flat"]),
+                         existing["name"],existing["building_flat"],stamp,expiry))
             con.execute("""INSERT INTO daily_order_verification_audit
                 (order_ref,changed_at,action,method) VALUES (?,?,?,?)""",
                 (order_ref, stamp, action, method if action == "verify" else ""))
@@ -1372,7 +1397,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             if not existing:
                 abort(404)
             if new_status in ("preparing", "delivered") and existing["customer_verification"] != "verified":
-                abort(409, description="Confirm the customer by SMS OTP (or phone for older orders) before dispatch.")
+                abort(409, description="Independently confirm the resident and apartment before dispatch.")
             cur = con.execute(
                 """UPDATE daily_orders SET status=?,updated_at=? WHERE order_ref=?
                    AND deleted_at IS NULL""",
