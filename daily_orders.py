@@ -35,6 +35,7 @@ VERIFICATION_METHODS = {
     "phone_call": "Resident callback and address check",
     "resident_directory": "Verified society resident contact",
     "doorstep": "Confirmed delivery at doorstep",
+    "staff_message": "Customer requested through staff message",
 }
 MAX_DAILY_ORDERS = 1000
 COOKIE_NAME = "purefruit_daily_device"
@@ -953,12 +954,6 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (device_tag, recent_cutoff)).fetchone()[0]
                 if recent_orders >= 3 and not taking_order_for_customer:
                     return render_form("Too many orders from this browser. Please contact PureFruit to confirm your order.", 429)
-                recent_flats = [r["building_flat"].strip().casefold() for r in con.execute(
-                    """SELECT o.building_flat FROM daily_orders o
-                       JOIN daily_order_provenance p ON p.order_ref=o.order_ref
-                       WHERE p.device_tag=? AND o.created_at>=?
-                       AND o.deleted_at IS NULL AND o.order_type='actual'""",
-                    (device_tag, recent_cutoff))]
                 old_subscription_cookie = request.cookies.get("purefruit_customer_device", "")
                 known_subscription_device = False
                 if re.fullmatch(r"[0-9a-f]{64}", old_subscription_cookie):
@@ -1609,11 +1604,13 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         THEN 'Staff flagged disputed order' ELSE risk_reason END,
                     updated_at=? WHERE order_ref=?""", (stamp, stamp, order_ref))
             else:
+                staff_message = (method == "staff_message")
                 con.execute("""UPDATE daily_orders SET customer_verification='verified',
                     customer_verified_at=?,customer_verified_via=?,
-                    customer_disputed_at=NULL,risk_level='',risk_reason='',updated_at=?
+                    customer_disputed_at=NULL,risk_level='',risk_reason='',updated_at=?,
+                    order_source=CASE WHEN ? THEN 'staff_assisted' ELSE order_source END
                     WHERE order_ref=?""",
-                    (stamp, method, stamp, order_ref))
+                    (stamp, method, stamp, int(staff_message), order_ref))
                 # Store trust ONLY after staff actually checks the customer
                 # and apartment relationship. A typed phone or prior order
                 # never establishes trust on its own.
@@ -1622,6 +1619,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (order_ref,)).fetchone()
                 device_hash = provenance["device_hash"] if provenance else None
                 if (isinstance(device_hash, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", device_hash)
+                        and staff_message):
+                    # An operator's browser must NOT become a trusted device
+                    # for a resident whose order they entered themselves.
+                    con.execute("DELETE FROM daily_customer_devices WHERE device_hash=?",
+                                (device_hash,))
+                    con.execute("DELETE FROM daily_verified_devices WHERE device_hash=?",
+                                (device_hash,))
+                elif (isinstance(device_hash, str)
                         and re.fullmatch(r"[0-9a-f]{64}", device_hash)):
                     expiry = (now_ist() + timedelta(days=STAFF_TRUST_DAYS)).isoformat(timespec="seconds")
                     con.execute("""INSERT INTO daily_verified_devices
