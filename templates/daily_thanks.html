@@ -86,7 +86,7 @@ img{display:block;max-width:230px;width:100%;margin:15px auto}
 <div class="line"><span>Slot</span><strong>{{ slots.get(order.delivery_slot, order.delivery_slot) }}</strong></div>
 <div class="line"><span>Delivery</span><strong>{{ order.building_flat }}</strong></div>
 <div class="line"><span>Total ({{ order.portions }} × ₹{{ order.unit_price }})</span><strong>₹{{ order.total_price }}</strong></div>
-{% if order.risk_level != 'hold' and order.customer_verification != 'disputed' %}
+{% if order.risk_level != 'hold' and order.customer_verification != 'disputed' and (not otp_checkout_active or order.customer_verification == 'verified' or not order.otp_required) %}
 <section class="optional" aria-label="Optional payment">
 {% if order.payment_status == 'paid' %}
   <p class="ok">✓ Payment received and verified</p>
