@@ -48,6 +48,8 @@ STAFF_TRUST_DAYS = 180
 # identity. Match only both together and HOLD for review; never accuse or ban
 # an entire shared IP or generic Android browser signature.
 REVIEW_IP_UA_DIGEST = "08f9e6015e4e6da5ecab05fd9878d548e2885ed88eba1659c61fbff543032516"
+# Subscription checkout tied to the same investigated browser/network cluster.
+REVIEW_SUBSCRIPTION_REF = "PF-261207-306BE1C59BB7"
 
 
 def otp_checkout_active():
@@ -837,6 +839,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                        WHERE p.device_tag=? AND o.created_at>=?
                        AND o.deleted_at IS NULL AND o.order_type='actual'""",
                     (device_tag, recent_cutoff))]
+                old_subscription_cookie = request.cookies.get("purefruit_customer_device", "")
+                known_subscription_device = False
+                if re.fullmatch(r"[0-9a-f]{64}", old_subscription_cookie):
+                    subscription_device_hash = hashlib.sha256(
+                        old_subscription_cookie.encode("ascii")).hexdigest()
+                    known_subscription_device = bool(con.execute(
+                        """SELECT 1 FROM customer_order_devices
+                           WHERE device_hash=? AND order_ref=? LIMIT 1""",
+                        (subscription_device_hash, REVIEW_SUBSCRIPTION_REF)).fetchone())
                 known_disputed_device = bool(con.execute(
                     """SELECT 1 FROM daily_orders o
                        JOIN daily_order_provenance p ON p.order_ref=o.order_ref
@@ -854,6 +865,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (location, phone)).fetchone())
                 risk_reason = (
                     "Investigated IP and browser combination" if investigated_match
+                    else "Prior investigated subscription browser" if known_subscription_device
                     else "Previously disputed browser" if known_disputed_device
                     else "Same browser ordering for unrelated flats"
                         if len(set(recent_flats + [location.casefold()])) >= 3
