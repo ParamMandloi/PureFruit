@@ -130,8 +130,8 @@ class DailyOrdersTest(unittest.TestCase):
         with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless",
                                      "MSG91_AUTH_KEY":"test-authkey",
                                      "MSG91_WIDGET_ID":"test-widget"}), patch("daily_orders.requests.post") as send:
-            fields=self.form_fields()
             self.assertIn(b"No OTP or advance payment required",self.client.get("/order").data)
+            fields=self.form_fields()
             placed=self.client.post("/order",data=fields,follow_redirects=False)
             self.assertEqual(placed.status_code,303)
             self.assertEqual(send.call_count,0)
@@ -746,7 +746,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.open_menu()
         not_ready = self.client.get("/order")
         self.assertIn(b"No OTP or advance payment required", not_ready.data)
-        self.assertIn(b"Your request will be held", not_ready.data)
+        self.assertIn(b"Our team may call to confirm", not_ready.data)
         with patch.dict(os.environ, {
             "MSG91_AUTH_KEY": "test-authkey",
             "MSG91_WIDGET_ID": "test-widget",
@@ -1015,7 +1015,7 @@ class DailyOrdersTest(unittest.TestCase):
             api.return_value.json.return_value={
                 "type":"success","message":"abcdef1234567890"
             }
-            self.assertIn(b"OTP is needed only the first time",self.client.get("/order").data)
+            self.assertIn(b"Legacy SMS verification is enabled for testing",self.client.get("/order").data)
             placed=self.client.post("/order",data=self.form_fields(),follow_redirects=False)
             self.assertEqual(placed.status_code,303)
             self.assertEqual(api.call_count,1)
@@ -1286,8 +1286,8 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertIn(b'All requested</small><span class="big">4</span>',dashboard.data)
         self.assertIn(b'Prepare now',dashboard.data)
         self.assertIn(b'verified</small><span class="big">1</span>',dashboard.data)
-        self.assertIn(b'Awaiting verification',dashboard.data)
-        self.assertIn(b'hold</small><span class="big">1</span>',dashboard.data)
+        self.assertIn(b'New',dashboard.data)
+        self.assertIn(b'verify resident</small><span class="big">1</span>',dashboard.data)
         self.assertIn(b'8', dashboard.data)
         self.assertIn(b'4', dashboard.data)
 
@@ -1578,7 +1578,7 @@ class DailyOrdersTest(unittest.TestCase):
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
         self.assertIn(b"OTP diagnostics: 2026-12-08.1-frictionless",page.data)
-        self.assertIn(b"Phone-call verification only",page.data)
+        self.assertIn(b"No OTP checkout",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {
             "MSG91_AUTH_KEY": "private-test-authkey",
@@ -1587,8 +1587,8 @@ class DailyOrdersTest(unittest.TestCase):
         }):
             secure = self.client.get("/staff?date="+self.service_date)
             self.assertEqual(secure.status_code,200)
-            self.assertIn(b"MSG91 Widget credentials configured",secure.data)
-            self.assertIn(b"SMS delivery is not yet proven",secure.data)
+            self.assertIn(b"Legacy SMS OTP testing",secure.data)
+            self.assertIn(b"Customer checkout has no mandatory OTP or payment",secure.data)
             self.assertNotIn(b"private-test-authkey",secure.data)
             self.assertNotIn(b"private-test-widget-token",secure.data)
         anonymous=app.test_client().get("/staff?date="+self.service_date)
