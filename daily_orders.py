@@ -30,7 +30,11 @@ JUICES = {
 WEEKDAY_MENU = ("Mosambi", "ABC", "Pineapple", "Orange", "ABC")
 SLOTS = {"morning": "8–9 AM", "afternoon": "4–5 PM"}
 STATUSES = ("new", "preparing", "delivered", "cancelled")
-VERIFICATION_METHODS = {"phone_call": "Phone call"}
+VERIFICATION_METHODS = {
+    "phone_call": "Resident callback and address check",
+    "resident_directory": "Verified society resident contact",
+    "doorstep": "Confirmed delivery at doorstep",
+}
 MAX_DAILY_ORDERS = 1000
 COOKIE_NAME = "purefruit_daily_device"
 COOKIE_AGE = 180 * 24 * 3600
@@ -657,6 +661,14 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (hashed, now_ist().isoformat(timespec="seconds"))
                 ).fetchone()
                 return dict(row) if row else None
+            known = con.execute(
+                """SELECT display_name AS name, phone, display_flat AS building_flat
+                   FROM daily_verified_devices
+                   WHERE device_hash=? AND expires_at>?
+                   ORDER BY verified_at DESC LIMIT 1""",
+                (hashed, now_ist().isoformat(timespec="seconds"))).fetchone()
+            if known:
+                return dict(known)
             row = con.execute(
                 """SELECT c.id, c.name, c.phone
                    FROM daily_customer_devices d JOIN daily_customers c ON c.id=d.customer_id
@@ -1183,11 +1195,14 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 if r["customer_verification"] in ("pending", "legacy")),
             "risk_hold": sum(r["risk_level"] == "hold" for r in valid),
             "otp_send_failed": sum(1 for r in valid
-                if r["otp_required"] and r["customer_verification"] == "pending"
+                if otp_checkout_active() and r["otp_required"]
+                and r["customer_verification"] == "pending"
                 and r["otp_send_state"] == "failed"),
             "value": sum(r["total_price"] for r in valid),
             "unpaid": sum(r["payment_status"] != "paid" for r in valid),
-            "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy") and r["status"] not in ("delivered", "cancelled") for r in valid),
+            "unconfirmed": sum(r["customer_verification"] in ("pending", "legacy")
+                 and r["risk_level"] != "hold"
+                 and r["status"] not in ("delivered", "cancelled") for r in valid),
             "disputed": sum(r["customer_verification"] == "disputed" for r in valid),
             "reported": sum(r["payment_status"] == "pending_verification" for r in valid),
             "morning": sum(r["portions"] for r in valid if r["delivery_slot"] == "morning"),
