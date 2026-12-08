@@ -39,7 +39,10 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
 .dock-total strong{display:block;color:#202020;font-size:23px;margin-top:2px}
 .submit{flex:1;width:auto;min-height:49px;padding:11px 15px;background:#292929;border:0;border-radius:10px;color:#fff;font-weight:750;font-size:17px;cursor:pointer}
 .submit:disabled{opacity:.5}
-.note{font-size:12px;color:#747474;margin:11px 0 2px}.error{padding:12px;background:#fff1ed;color:#932f21;border-radius:8px;margin:12px 0}
+.note{font-size:12px;color:#747474;margin:11px 0 2px}
+.staff-banner{background:#e8f5ec;border:1px solid #a9d3b6;color:#185933;border-radius:9px;padding:9px 11px;font-size:12px;font-weight:600;margin:9px 0}
+.staff-banner strong{display:block;font-size:14px}
+.staff-exit{background:none;border:0;color:#185933;text-decoration:underline;padding:3px 0;cursor:pointer;font-size:12px}.error{padding:12px;background:#fff1ed;color:#932f21;border-radius:8px;margin:12px 0}
 .closed{margin:18px 0 3px;padding:17px;border-radius:9px;background:#f2f2f0;color:#626262;font-size:14px}
 [hidden]{display:none!important}.honeypot{position:absolute;left:-10000px}
 .forget{display:inline-block;margin:8px 0 0;border:0;background:none;padding:0;color:#737373;font-size:12px;text-decoration:underline;cursor:pointer}
@@ -61,6 +64,15 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
         <strong id="price">₹{{ menu.unit_price }}</strong>
       </div>
       {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+      {% if staff_assisted %}
+      <div class="staff-banner"><strong>STAFF ORDER · ON BEHALF OF A CUSTOMER</strong>
+        Enter the customer's own name, mobile and flat from their request. This is an authorised staff entry; no separate confirmation call is needed.
+        <form method="post" action="{{ url_for('daily_stop_staff_assisted') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <button class="staff-exit" type="submit">Exit staff ordering mode</button>
+        </form>
+      </div>
+      {% endif %}
       {% if options %}
       <form id="order-form" action="{{ url_for('daily_order_page') }}" method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -109,7 +121,9 @@ input[type=text],input[type=tel]{width:100%;min-height:42px;border:1px solid #d6
             <button class="submit" id="submit" type="submit">Place Order</button>
           </div>
         </div>
-        {% if otp_ready %}
+        {% if staff_assisted %}
+        <p class="note"><strong>Customer-requested order.</strong> You are submitting this as authenticated PureFruit staff. Customer mobile and flat are recorded separately from your browser.</p>
+        {% elif otp_ready %}
         <p class="note" role="status">Legacy SMS verification is enabled for testing. Payment is optional.</p>
         {% else %}
         <p class="note"><strong>No OTP or advance payment needed.</strong> We may call to confirm your order.</p>
