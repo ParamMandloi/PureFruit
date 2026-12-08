@@ -326,6 +326,151 @@ class DailyOrdersTest(unittest.TestCase):
             self.assertIn(b"Regulars",self.client.get("/staff?date="+self.service_date).data)
 
 
+
+    def test_authenticated_staff_assisted_order_multiple_flats_no_browser_fraud(self):
+        self.open_menu()
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            dashboard=self.staff_login()
+            page=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"Place order for customer",page.data)
+            enabled=self.client.post("/staff/daily/assisted/start",
+                data={"csrf_token":dashboard},follow_redirects=False)
+            self.assertEqual(enabled.status_code,303)
+            self.assertIn("/order",enabled.headers["Location"])
+            entry=self.client.get("/order")
+            self.assertIn(b"STAFF ORDER",entry.data)
+            self.assertIn(b"ON BEHALF OF A CUSTOMER",entry.data)
+            self.assertNotIn(b"Ordering as",entry.data)
+            for i in range(4):
+                fields=self.form_fields()
+                fields["customer_name"]="Customer "+str(i)
+                fields["customer_mobile"]="98765432"+str(10+i)
+                fields["building_flat"]="Tower "+chr(65+i)+" / "+str(101+i)
+                posted=self.client.post("/order",data=fields,follow_redirects=False)
+                self.assertEqual(posted.status_code,303)
+                ref=posted.headers["Location"].rsplit("/",1)[-1]
+                with app_module.get_db() as con:
+                    order=con.execute("""SELECT customer_verification,
+                        customer_verified_via,order_source,risk_level,otp_required
+                        FROM daily_orders WHERE order_ref=?""",(ref,)).fetchone()
+                    self.assertEqual(tuple(order),
+                        ("verified","staff_assisted","staff_assisted","",0))
+                    self.assertEqual(con.execute(
+                        "SELECT COUNT(*) FROM daily_verified_devices").fetchone()[0],0)
+                    self.assertEqual(con.execute(
+                        "SELECT COUNT(*) FROM daily_customer_devices").fetchone()[0],0)
+            self.staff_login()
+            orders=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"Staff-assisted customer request",orders.data)
+            self.assertIn(b"NO FURTHER CALL",orders.data)
+            self.assertNotIn(b'class="state-hold actual-order"',orders.data)
+
+    def test_staff_assisted_mode_can_only_be_activated_with_staff_csrf(self):
+        self.open_menu()
+        self.assertEqual(self.client.post("/staff/daily/assisted/start").status_code,302)
+        self.assertNotIn(b"STAFF ORDER",self.client.get("/order").data)
+        csrf=self.staff_login()
+        self.assertEqual(self.client.post("/staff/daily/assisted/start").status_code,403)
+        with patch.dict(os.environ, {"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            normal=self.form_fields()
+            normal["staff_assisted"]="1"
+            public=self.client.post("/order",data=normal,follow_redirects=False)
+            self.assertEqual(public.status_code,303)
+            with app_module.get_db() as con:
+                row=con.execute(
+                    "SELECT order_source,customer_verification FROM daily_orders WHERE order_ref=?",
+                    (public.headers["Location"].rsplit("/",1)[-1],)).fetchone()
+                self.assertEqual(tuple(row),("customer","pending"))
+            self.assertEqual(self.client.post("/staff/daily/assisted/start",
+                data={"csrf_token":csrf}).status_code,303)
+            self.assertIn(b"STAFF ORDER",self.client.get("/order").data)
+            self.assertEqual(self.client.post("/staff/daily/assisted/stop",
+                data={"csrf_token":csrf}).status_code,303)
+            self.assertNotIn(b"STAFF ORDER",self.client.get("/order").data)
+
+    def test_staff_assisted_browser_never_authenticates_customer_after_exit(self):
+        self.open_menu()
+        with patch.dict(os.environ,{"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            self.form_fields()
+            csrf=self.staff_login()
+            self.client.post("/staff/daily/assisted/start",
+                data={"csrf_token":csrf})
+            fields=self.form_fields()
+            fields["customer_name"]="Resident One"
+            fields["customer_mobile"]="9876543211"
+            fields["building_flat"]="Tulip 117"
+            staff=self.client.post("/order",data=fields,follow_redirects=False)
+            self.assertEqual(staff.status_code,303)
+            self.client.post("/staff/daily/assisted/stop",
+                data={"csrf_token":csrf})
+            after=self.client.get("/order")
+            self.assertNotIn(b"Ordering as",after.data)
+            publicfields=self.form_fields()
+            publicfields["customer_name"]="Resident One"
+            publicfields["customer_mobile"]="9876543211"
+            publicfields["building_flat"]="Tulip 117"
+            public=self.client.post("/order",data=publicfields,follow_redirects=False)
+            self.assertEqual(public.status_code,303)
+            ref=public.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                row=con.execute(
+                    "SELECT customer_verification,order_source FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+                self.assertEqual(tuple(row),("pending","customer"))
+
+    def test_staff_can_confirm_existing_whatsapp_on_behalf_order(self):
+        self.open_menu()
+        with patch.dict(os.environ,{"PUREFRUIT_ORDER_MODE":"frictionless"}):
+            fields=self.form_fields()
+            placed=self.client.post("/order",data=fields,follow_redirects=False)
+            ref=placed.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM daily_customer_devices").fetchone()[0],1)
+            csrf=self.staff_login()
+            page=self.client.get("/staff?date="+self.service_date)
+            self.assertIn(b"Customer requested via WhatsApp",page.data)
+            result=self.client.post("/staff/daily/order/"+ref+"/customer-verification",
+                data={"csrf_token":csrf,"action":"verify",
+                      "method":"staff_message","confirmed":"yes"},follow_redirects=False)
+            self.assertEqual(result.status_code,302)
+            with app_module.get_db() as con:
+                order=con.execute("""SELECT customer_verification,customer_verified_via,
+                    order_source,risk_level FROM daily_orders WHERE order_ref=?""",
+                    (ref,)).fetchone()
+                self.assertEqual(tuple(order),("verified","staff_message","staff_assisted",""))
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM daily_customer_devices").fetchone()[0],0)
+                self.assertEqual(con.execute(
+                    "SELECT COUNT(*) FROM daily_verified_devices").fetchone()[0],0)
+            self.assertEqual(self.client.post("/staff/daily/order/"+ref+"/status",
+                data={"csrf_token":csrf,"status":"preparing",
+                      "date":self.service_date}).status_code,302)
+
+    def test_investigated_exact_signature_still_held_even_in_staff_mode(self):
+        self.open_menu()
+        ua=("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36")
+        with patch.dict(os.environ,{"PUREFRUIT_ORDER_MODE":"frictionless"}), \
+             patch("daily_orders.send_investigated_activity_alert") as alert:
+            csrf=self.staff_login()
+            self.client.post("/staff/daily/assisted/start",
+                data={"csrf_token":csrf})
+            fields=self.form_fields()
+            result=self.client.post("/order",data=fields,follow_redirects=False,
+                environ_overrides={"REMOTE_ADDR":"183.82.132.102",
+                                   "HTTP_USER_AGENT":ua})
+            self.assertEqual(result.status_code,303)
+            ref=result.headers["Location"].rsplit("/",1)[-1]
+            with app_module.get_db() as con:
+                order=con.execute(
+                    "SELECT risk_level,customer_verification,order_source FROM daily_orders WHERE order_ref=?",
+                    (ref,)).fetchone()
+                self.assertEqual(tuple(order),("hold","pending","staff_assisted"))
+            alert.assert_called_once()
+            self.assertIn(b"YOUR GAME IS OVER",
+                          self.client.get(result.headers["Location"]).data)
+
     def test_investigated_daily_order_sends_one_dedicated_telegram_warning(self):
         self.open_menu()
         ua=("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
@@ -1085,7 +1230,7 @@ class DailyOrdersTest(unittest.TestCase):
             page = self.client.get("/staff?date="+self.service_date)
             self.assertIn(b"No detailed error recorded", page.data)
             self.assertIn(b"API: MSG91 Widget", page.data)
-            self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
+            self.assertIn(b"OTP diagnostics: 2026-12-08.4-staff-assisted",page.data)
             self.assertNotIn(b"SMS not sent: Provider error", page.data)
             self.assertNotIn(b"test-token", page.data)
 
@@ -1924,7 +2069,7 @@ class DailyOrdersTest(unittest.TestCase):
         page = self.client.get("/staff?date="+self.service_date)
         self.assertEqual(page.status_code,200)
         self.assertIn(b"Order security",page.data)
-        self.assertIn(b"OTP diagnostics: 2026-12-08.3-legacy-customer-history",page.data)
+        self.assertIn(b"OTP diagnostics: 2026-12-08.4-staff-assisted",page.data)
         self.assertIn(b"No OTP checkout",page.data)
         self.assertNotIn(b"private-test-widget-token",page.data)
         with patch.dict(os.environ, {

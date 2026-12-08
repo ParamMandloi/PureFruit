@@ -35,6 +35,7 @@ VERIFICATION_METHODS = {
     "phone_call": "Resident callback and address check",
     "resident_directory": "Verified society resident contact",
     "doorstep": "Confirmed delivery at doorstep",
+    "staff_message": "Customer requested through staff message",
 }
 MAX_DAILY_ORDERS = 1000
 COOKIE_NAME = "purefruit_daily_device"
@@ -408,6 +409,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             ("otp_send_error", "TEXT NOT NULL DEFAULT ''"),
             ("risk_level", "TEXT NOT NULL DEFAULT ''"),
             ("risk_reason", "TEXT NOT NULL DEFAULT ''"),
+            ("order_source", "TEXT NOT NULL DEFAULT 'customer'"),
         ):
             if col not in columns:
                 con.execute(f"ALTER TABLE daily_orders ADD COLUMN {col} {specification}")
@@ -478,6 +480,22 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         # A row remains untouched if staff has verified payment since then.
         retire_screenshot_test_orders(con, now_ist().isoformat(timespec="seconds"))
 
+    def staff_assisted_active():
+        """Staff-assisted status is granted by staff authentication and CSRF.
+
+        Never trust a public form field, user-agent, IP, or cookie alone as
+        proof that a request was placed by the PureFruit team.
+        """
+        return bool(session.get("staff_logged_in") and session.get("daily_assisted_mode"))
+
+    def staff_shared_browser(con, fingerprint):
+        """Device used to enter others' orders must never prove customer identity."""
+        return bool(con.execute(
+            """SELECT 1 FROM daily_order_provenance p
+               JOIN daily_orders o ON o.order_ref=p.order_ref
+               WHERE p.device_hash=? AND o.order_source='staff_assisted'
+               LIMIT 1""", (fingerprint,)).fetchone())
+
     def customer_profile_hash(name, location):
         # Stable, privacy-conscious comparison of verified identity + address.
         normalized = " ".join(str(name).split()).casefold() + "\\n" + " ".join(str(location).split()).casefold()
@@ -534,6 +552,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                  AND lower(trim(o.name))=lower(trim(?))
                  AND lower(trim(o.building_flat))=lower(trim(?))
                  AND o.status='delivered' AND o.order_type='actual'
+                 AND o.order_source!='staff_assisted'
                  AND o.customer_verification!='disputed'
                  AND COALESCE(o.risk_level,'')!='hold'
                  AND o.deleted_at IS NULL""",
@@ -712,11 +731,19 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         return dict(row) if row else None
 
     def browser_customer():
+        if staff_assisted_active():
+            # Staff may submit for unrelated flats and phone numbers.
+            # Never prefill a resident's private details on a staff form.
+            return None
         raw = request.cookies.get(COOKIE_NAME, "")
         if not re.fullmatch(r"[0-9a-f]{64}", raw):
             return None
         hashed = hashlib.sha256(raw.encode("ascii")).hexdigest()
         with get_db() as con:
+            if staff_shared_browser(con, hashed):
+                # A browser known to take orders for different residents is
+                # not evidence of a customer's identity after staff logout.
+                return None
             if otp_checkout_active():
                 # The optional legacy OTP checkout only prefills previously
                 # provider-verified devices.
@@ -803,11 +830,26 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             "daily.html", csrf=csrf_token(), nonce=nonce,
             options=options, menu=selected, customer=customer,
             otp_ready=otp_checkout_active(),
+            staff_assisted=staff_assisted_active(),
             image=JUICES.get(selected["juice"], ""), error=error,
             limit=MAX_DAILY_ORDERS
         ), status))
         response.headers["Cache-Control"] = "private, no-store"
         return response
+
+    @app.post("/staff/daily/assisted/start")
+    @staff_only
+    def daily_start_staff_assisted():
+        require_csrf()
+        session["daily_assisted_mode"] = True
+        return redirect(url_for("daily_order_page"), code=303)
+
+    @app.post("/staff/daily/assisted/stop")
+    @staff_only
+    def daily_stop_staff_assisted():
+        require_csrf()
+        session.pop("daily_assisted_mode", None)
+        return redirect(url_for("daily_order_page"), code=303)
 
     @app.route("/daily", methods=["GET", "POST"])
     @app.route("/order", methods=["GET", "POST"])
@@ -844,6 +886,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
             return render_form("Enter valid portions, name, 10-digit mobile, and building / flat.", 400)
 
         qty = int(raw_qty)
+        taking_order_for_customer = staff_assisted_active()
         stamp = now_ist().isoformat(timespec="seconds")
         ref = "PFD-" + now_ist().strftime("%y%m%d") + "-" + secrets.token_hex(6).upper()
         raw_device = request.cookies.get(COOKIE_NAME, "")
@@ -890,11 +933,18 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         return render_form("Too many recent requests for this mobile. Please contact PureFruit.", 429)
                 previous_history = previous_apartment_activity(
                     con, phone, location, stamp)
-                trusted_returning = device_trust_active(
-                    con, fingerprint, phone, name, location, stamp)
+                shared_staff_cookie = staff_shared_browser(con, fingerprint)
+                # Do not infer a resident's identity from an operator's
+                # multi-customer browser; staff orders are explicitly trusted
+                # through staff authentication, not the client browser cookie.
+                trusted_returning = (
+                    not taking_order_for_customer and not shared_staff_cookie
+                    and device_trust_active(con, fingerprint, phone, name, location, stamp)
+                )
                 historic_regular = (
                     recognized_regular_history(con, device_tag, phone, name, location)
-                    if not trusted_returning and not otp_checkout_active() else ""
+                    if not taking_order_for_customer and not shared_staff_cookie
+                    and not trusted_returning and not otp_checkout_active() else ""
                 )
                 recent_orders = con.execute(
                     """SELECT COUNT(*) FROM daily_order_provenance p
@@ -902,14 +952,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                        WHERE p.device_tag=? AND p.created_at>=?
                          AND o.deleted_at IS NULL AND o.order_type='actual'""",
                     (device_tag, recent_cutoff)).fetchone()[0]
-                if recent_orders >= 3:
+                if recent_orders >= 3 and not taking_order_for_customer:
                     return render_form("Too many orders from this browser. Please contact PureFruit to confirm your order.", 429)
-                recent_flats = [r["building_flat"].strip().casefold() for r in con.execute(
-                    """SELECT o.building_flat FROM daily_orders o
-                       JOIN daily_order_provenance p ON p.order_ref=o.order_ref
-                       WHERE p.device_tag=? AND o.created_at>=?
-                       AND o.deleted_at IS NULL AND o.order_type='actual'""",
-                    (device_tag, recent_cutoff))]
                 old_subscription_cookie = request.cookies.get("purefruit_customer_device", "")
                 known_subscription_device = False
                 if re.fullmatch(r"[0-9a-f]{64}", old_subscription_cookie):
@@ -923,7 +967,8 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     """SELECT 1 FROM daily_orders o
                        JOIN daily_order_provenance p ON p.order_ref=o.order_ref
                        WHERE p.device_tag=? AND o.customer_verification='disputed'
-                       AND o.created_at>=? LIMIT 1""",
+                       AND o.created_at>=? AND o.order_source!='staff_assisted'
+                       LIMIT 1""",
                     (device_tag, (now_ist()-timedelta(days=30)).isoformat(timespec="seconds"))
                 ).fetchone())
                 # A shared home network or UA is not evidence of the caller's
@@ -937,16 +982,21 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 risk_reason = (
                     "Investigated IP and browser combination" if investigated_match
                     else "Prior investigated subscription browser" if known_subscription_device
-                    else "Previously disputed browser" if known_disputed_device
-                    else "Same browser ordering for unrelated flats"
-                        if len(set(recent_flats + [location.casefold()])) >= 3
+                    else "Previously disputed browser"
+                        if known_disputed_device and not taking_order_for_customer
+                        and not shared_staff_cookie
+                    # One operator serving many genuine flats is normal.
+                    # Never use multiple addresses from one cookie alone as
+                    # an automatic fraud hold.
                     else "New mobile for a previously verified apartment"
-                        if conflicting_address else ""
+                        if conflicting_address and not taking_order_for_customer else ""
                 )
                 risk_hold = bool(risk_reason)
                 # Do not auto-confirm even a known device when a new red flag
                 # arises; staff can clear the hold after independent checking.
-                trusted_returning = (trusted_returning or bool(historic_regular)) and not risk_hold
+                trusted_returning = (
+                    taking_order_for_customer or trusted_returning or bool(historic_regular)
+                ) and not risk_hold
                 if risk_hold:
                     historic_regular = ""
 
@@ -958,11 +1008,19 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                 customer_id = con.execute(
                     "SELECT id FROM daily_customers WHERE phone=?", (phone,)
                 ).fetchone()[0]
-                con.execute("""INSERT INTO daily_customer_devices(device_hash,customer_id,last_seen_at)
-                    VALUES (?,?,?)
-                    ON CONFLICT(device_hash) DO UPDATE SET
-                    customer_id=excluded.customer_id,last_seen_at=excluded.last_seen_at""",
-                    (fingerprint, customer_id, stamp))
+                if not taking_order_for_customer and not shared_staff_cookie:
+                    con.execute("""INSERT INTO daily_customer_devices(device_hash,customer_id,last_seen_at)
+                        VALUES (?,?,?)
+                        ON CONFLICT(device_hash) DO UPDATE SET
+                        customer_id=excluded.customer_id,last_seen_at=excluded.last_seen_at""",
+                        (fingerprint, customer_id, stamp))
+                elif taking_order_for_customer:
+                    # Previously remembered resident details on this browser
+                    # are not appropriate for a business ordering terminal.
+                    con.execute("DELETE FROM daily_customer_devices WHERE device_hash=?",
+                                (fingerprint,))
+                    con.execute("DELETE FROM daily_verified_devices WHERE device_hash=?",
+                                (fingerprint,))
                 order = {
                     "order_ref": ref, "nonce": nonce, "created_at": stamp,
                     "service_date": opt["service_date"],
@@ -974,12 +1032,16 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     "customer_verification": "verified" if trusted_returning else "pending",
                     "customer_verified_at": stamp if trusted_returning else None,
                     "customer_verified_via": (
-                        historic_regular if historic_regular and trusted_returning
+                        "staff_assisted" if taking_order_for_customer and trusted_returning
+                        else historic_regular if historic_regular and trusted_returning
                         else "trusted_device" if trusted_returning else None),
-                    "otp_required": int(otp_checkout_active() and not trusted_returning),
+                    "otp_required": int(
+                        otp_checkout_active() and not trusted_returning and
+                        not taking_order_for_customer),
                     "otp_provider": "widget" if msg91_widget_enabled() else "sendotp",
                     "risk_level": "hold" if risk_hold else "",
                     "risk_reason": risk_reason,
+                    "order_source": "staff_assisted" if taking_order_for_customer else "customer",
                     # Only for staff notifications. Not stored as proof.
                     "past_order_count": previous_history["orders"],
                     "past_delivery_dates": previous_history["delivery_dates"],
@@ -988,19 +1050,21 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     order_ref, nonce, created_at, service_date, juice, portions, unit_price,
                     total_price, delivery_slot, building_flat, name, phone, customer_id,
                     updated_at, customer_verification, customer_verified_at,
-                    customer_verified_via, otp_required, otp_provider, risk_level, risk_reason
+                    customer_verified_via, otp_required, otp_provider, risk_level, risk_reason,
+                    order_source
                 ) VALUES (
                     :order_ref, :nonce, :created_at, :service_date, :juice, :portions, :unit_price,
                     :total_price, :delivery_slot, :building_flat, :name, :phone, :customer_id,
                     :updated_at, :customer_verification, :customer_verified_at,
-                    :customer_verified_via, :otp_required, :otp_provider, :risk_level, :risk_reason
+                    :customer_verified_via, :otp_required, :otp_provider, :risk_level, :risk_reason,
+                    :order_source
                 )""", order)
                 con.execute("""INSERT INTO daily_order_provenance
                     (order_ref, created_at, device_tag, network_tag, agent_tag, device_hash)
                     VALUES (?, ?, ?, ?, ?, ?)""",
                     (ref, stamp, device_tag, network_tag, agent_tag, fingerprint))
                 con.execute("DELETE FROM daily_verified_devices WHERE expires_at<=?", (stamp,))
-                if historic_regular and trusted_returning:
+                if historic_regular and trusted_returning and not taking_order_for_customer:
                     # Promote old regular only when linked to independent
                     # fulfillment evidence and this actual browser.
                     expiry = (now_ist() + timedelta(days=STAFF_TRUST_DAYS)).isoformat(timespec="seconds")
@@ -1429,7 +1493,7 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
         otp_security = {
             # Displayed only on the authenticated staff screen to distinguish
             # a newly deployed diagnostic build from an older Railway worker.
-            "diagnostics_version": "2026-12-08.3-legacy-customer-history",
+            "diagnostics_version": "2026-12-08.4-staff-assisted",
             "mode": ("Legacy SMS OTP testing" if otp_checkout_active()
                      else "No OTP checkout · trusted devices and staff review"),
             "widget_configured": otp_checkout_active(),
@@ -1540,11 +1604,13 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                         THEN 'Staff flagged disputed order' ELSE risk_reason END,
                     updated_at=? WHERE order_ref=?""", (stamp, stamp, order_ref))
             else:
+                staff_message = (method == "staff_message")
                 con.execute("""UPDATE daily_orders SET customer_verification='verified',
                     customer_verified_at=?,customer_verified_via=?,
-                    customer_disputed_at=NULL,risk_level='',risk_reason='',updated_at=?
+                    customer_disputed_at=NULL,risk_level='',risk_reason='',updated_at=?,
+                    order_source=CASE WHEN ? THEN 'staff_assisted' ELSE order_source END
                     WHERE order_ref=?""",
-                    (stamp, method, stamp, order_ref))
+                    (stamp, method, stamp, int(staff_message), order_ref))
                 # Store trust ONLY after staff actually checks the customer
                 # and apartment relationship. A typed phone or prior order
                 # never establishes trust on its own.
@@ -1553,6 +1619,15 @@ def register_daily_orders(app, get_db, now_ist, csrf_token, require_csrf,
                     (order_ref,)).fetchone()
                 device_hash = provenance["device_hash"] if provenance else None
                 if (isinstance(device_hash, str)
+                        and re.fullmatch(r"[0-9a-f]{64}", device_hash)
+                        and staff_message):
+                    # An operator's browser must NOT become a trusted device
+                    # for a resident whose order they entered themselves.
+                    con.execute("DELETE FROM daily_customer_devices WHERE device_hash=?",
+                                (device_hash,))
+                    con.execute("DELETE FROM daily_verified_devices WHERE device_hash=?",
+                                (device_hash,))
+                elif (isinstance(device_hash, str)
                         and re.fullmatch(r"[0-9a-f]{64}", device_hash)):
                     expiry = (now_ist() + timedelta(days=STAFF_TRUST_DAYS)).isoformat(timespec="seconds")
                     con.execute("""INSERT INTO daily_verified_devices
