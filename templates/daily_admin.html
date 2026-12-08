@@ -171,7 +171,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
     </a>
     <a class="queue-link needed {{ 'active' if verification_filter=='needed' else '' }}" href="{{ url_for('daily_admin',date=selected,verification='needed',slot=slot_filter) }}">
       <strong>{{ verification_counts.needed }}</strong><span>CONFIRM RESIDENT</span>
-      <small>Call/check apartment before preparing</small>
+      <small>New residents or old customers needing one-time trust setup</small>
     </a>
     <a class="queue-link hold {{ 'active' if verification_filter=='hold' else '' }}" href="{{ url_for('daily_admin',date=selected,verification='hold',slot=slot_filter) }}">
       <strong>{{ verification_counts.hold }}</strong><span>SECURITY HOLD</span>
@@ -195,7 +195,7 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
   </div>
   <div class="status-legend" aria-label="Status color key">
     <span class="status-chip chip-paid">Ready: no confirmation {{ verification_counts.ready }}</span>
-    <span class="status-chip chip-unconfirmed">Confirmation needed {{ verification_counts.needed }}</span>
+    <span class="status-chip chip-unconfirmed">One-time / new confirmations {{ verification_counts.needed }}</span>
     <span class="status-chip chip-disputed">Security hold {{ verification_counts.hold }}</span>
     <span class="status-chip chip-reported">Payment reported {{ status_counts.reported }}</span>
     <span class="status-chip chip-paid">Paid {{ status_counts.paid }}</span>
@@ -278,7 +278,9 @@ main{padding:9px}h1{font-size:24px}header{margin-bottom:9px}
         {% else %}
         <div class="customer-check">
           {% if order.risk_level == 'hold' %}<strong style="color:#a02919">Security review: {{ order.risk_reason }}. Do not prepare until independently cleared.</strong>
-          {% else %}New/unfamiliar customer. Independently confirm the resident, mobile and apartment before preparation.{% endif %}
+          {% elif order.past_delivery_dates %}These contact/apartment details have {{ order.past_delivery_dates }} previously delivered date(s). Check the resident once before preparation; historic details are not proof this browser belongs to them.
+          {% elif order.past_order_count %}These contact/apartment details have {{ order.past_order_count }} previous order(s). Confirm the resident once before preparation; an old order alone is not identity verification.
+          {% else %}No matching earlier order details. Independently confirm the resident, mobile and apartment before preparation.{% endif %}
           {% if order.otp_required and order.otp_send_state == 'failed' %}
           <div style="color:#a03519;font-weight:700">SMS not sent: {{ order.otp_send_error or 'No detailed error recorded — check the Railway deployment and its outbound API logs' }}.</div>
           <small>API: {{ 'MSG91 Widget' if order.otp_provider == 'widget' else 'Legacy SendOTP' }} · last attempt: {{ order.otp_last_sent_at or 'not recorded' }} · attempts: {{ order.otp_send_count }}</small>
